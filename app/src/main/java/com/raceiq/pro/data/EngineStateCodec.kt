@@ -9,8 +9,7 @@ import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.engine.VerdictType
 
 /**
- * Pure-Kotlin serializer/deserializer for persisting RaceIQEngine state and round history
- * without relying on Android-only JSON classes (so JVM unit tests execute identically).
+ * Pure-Kotlin serializer/deserializer for persisting RaceIQEngine state and round history.
  */
 object EngineStateCodec {
 
@@ -92,7 +91,8 @@ object EngineStateCodec {
                 item.actualWinner.name,
                 item.verdict.name,
                 item.confidenceMarginPct.toString(),
-                item.wasCorrect.toString()
+                item.wasCorrect.toString(),
+                item.hiddenTrack2?.name ?: "NONE"
             ).joinToString("|")
         }
     }
@@ -104,12 +104,13 @@ object EngineStateCodec {
             .mapNotNull { line ->
                 runCatching {
                     val p = line.split("|")
-                    if (p.size != 9) return@mapNotNull null
+                    if (p.size !in 9..10) return@mapNotNull null
                     RoundHistoryEntry(
                         id = p[0].toLong(),
                         timestampMillis = p[1].toLong(),
                         primaryVisibleTrack = TrackType.valueOf(p[2]),
                         hiddenTrack = if (p[3] == "NONE") null else TrackType.valueOf(p[3]),
+                        hiddenTrack2 = if (p.size == 10 && p[9] != "NONE") TrackType.valueOf(p[9]) else null,
                         predictedWinner = if (p[4] == "NONE") null else Vehicle.valueOf(p[4]),
                         actualWinner = Vehicle.valueOf(p[5]),
                         verdict = VerdictType.valueOf(p[6]),

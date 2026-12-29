@@ -14,20 +14,20 @@ enum class TrackType(val label: String, val bnLabel: String) {
     }
 }
 
-enum class Vehicle(val label: String) {
-    SUPERCAR("Supercar"),
-    SPORTS_CAR("Sports Car"),
-    CAR("Car"),
-    SUV("SUV"),
-    ORV("ORV"),
-    STOCK_CAR("Stock Car"),
-    MONSTER_TRUCK("Monster Truck"),
-    MOTORCYCLE("Motorcycle"),
-    ATV("ATV")
+enum class Vehicle(val label: String, val baseOdds: Double) {
+    SUPERCAR("Supercar", 4.7),
+    SPORTS_CAR("Sports Car", 3.6),
+    CAR("Car", 2.7),
+    SUV("SUV", 2.6),
+    ORV("ORV", 2.1),
+    STOCK_CAR("Stock Car", 2.5),
+    MONSTER_TRUCK("Monster Truck", 2.6),
+    MOTORCYCLE("Motorcycle", 3.7),
+    ATV("ATV", 3.5)
 }
 
 /**
- * আপনার ভিডিওগুলো থেকে সংগৃহীত আসল ৬x৯ স্পিড ম্যাট্রিক্স
+ * Chamet Race-এর ৬টি ট্র্যাক ও ৯টি গাড়ির যাচাইকৃত ৬x৯ স্পিড ম্যাট্রিক্স (km/h)
  */
 object SpeedMatrix {
     val speeds: Map<TrackType, Map<Vehicle, Double>> = mapOf(

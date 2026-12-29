@@ -1,18 +1,19 @@
 # RaceIQ Pro
 
-Android (Jetpack Compose + Material 3) racing analytics and Monte Carlo prediction engine with online self-learning.
+Android (Jetpack Compose + Material 3) racing analytics and Monte Carlo prediction engine for **Chamet Race**, featuring offline Screenshot OCR auto-reading and online self-learning.
 
 ## Features
 
-- **Monte Carlo Prediction Engine (`RaceIQEngine`):**
-  - Simulates races across 6 known track surfaces (`Expressway`, `Highway`, `Dirt`, `Bumpy`, `Desert`, `Potholes`) and unknown (`???`) track segments using a 6×9 vehicle speed matrix.
-  - Supports **Harmonic (distance-based)** and **Arithmetic** segment speed aggregation modes.
-  - Blends physics simulation probabilities with market `odds` / `poolMillions` using adaptive `speedWeight` / `oddsWeight`, producing `HIGH_CONFIDENCE`, `UPSET_ALERT`, and `SKIP` verdicts plus value edge metrics.
+- **Offline Screenshot AI Reader (`ChametScreenshotParser` + ML Kit):**
+  - Pick any Chamet Race pre-race screenshot from the gallery or share directly from Chamet (`Share → RaceIQ Pro`).
+  - Automatically extracts the revealed track (`Expressway`, `Highway`, `Dirt`, `Bumpy`, `Desert`, `Potholes`), slot position (`Left / Middle / Right`), all 3 vehicles, live/base odds (`live/base`), and diamond pool amounts, then runs prediction immediately.
+- **Chamet 3-Slot Monte Carlo Engine (`RaceIQEngine`):**
+  - Calibrated from real Chamet Race gameplay: models **1 known segment (10%–30%) + 2 independent `???` segments (70%–90%)** using verified **Harmonic distance-time physics** and the 6×9 vehicle speed matrix.
+  - Calculates Win Probability %, Market Edge %, and Expected Value (`EV = WinProb × LiveOdds`) with `HIGH_CONFIDENCE`, `UPSET_ALERT`, and `SKIP` verdicts.
 - **Online Self-Learning & Persistence:**
-  - Learns hidden-track transition frequencies and adjusts `speedWeight`/`oddsWeight` after each recorded race outcome.
-  - Persists learned weights, track transitions, aggregation mode, and recent race history via Jetpack DataStore (`EnginePreferencesRepository`).
+  - Records both hidden segments and race outcomes after each round to learn hidden-track transitions and tune `speedWeight` / `oddsWeight` via Jetpack DataStore (`EnginePreferencesRepository`).
 - **3-Tab Material 3 Compose UI:**
-  - **Predict:** 3-car distinct selector, optional odds/pool inputs, interactive segment % builder, simulation breakdown, and 1-tap post-race outcome recording.
+  - **Predict:** Screenshot AI picker, Chamet 3-slot & Custom % modes, vehicle/odds/pool inputs, EV callouts, and 1-tap post-race training.
   - **Speed Matrix:** Full 6×9 vehicle speed reference across all track types.
   - **Learning:** Adaptive weight balance, accuracy stats, learned hidden-track patterns, and race history.
 

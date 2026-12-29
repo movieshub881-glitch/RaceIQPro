@@ -3,11 +3,15 @@ package com.raceiq.pro.ui
 import com.raceiq.pro.data.EngineStorage
 import com.raceiq.pro.data.PersistedEngineData
 import com.raceiq.pro.engine.EngineSnapshot
+import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.RaceIQEngine
 import com.raceiq.pro.engine.RoundHistoryEntry
 import com.raceiq.pro.engine.SpeedAggregationMode
+import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
+import com.raceiq.pro.ocr.ParsedScreenshotResult
+import com.raceiq.pro.ocr.ParsedVehicleCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -80,6 +84,7 @@ class RaceIQViewModelTest {
         )
         advanceUntilIdle()
 
+        vm.setInputMode(PredictionInputMode.CUSTOM_SEGMENTS)
         vm.applyTrackPreset(mapOf(TrackType.EXPRESSWAY to 70))
         vm.setTrackPercent(TrackType.DIRT, 50) // clamped to 30
 
@@ -90,7 +95,7 @@ class RaceIQViewModelTest {
     }
 
     @Test
-    fun runPredictionAndRecordOutcomeUpdatesPersistedState() = runTest(testDispatcher) {
+    fun runPredictionAndRecordOutcomeInChamet3SlotModeUpdatesPersistedState() = runTest(testDispatcher) {
         val storage = FakeStorage()
         val vm = RaceIQViewModel(
             storage = storage,
@@ -99,7 +104,7 @@ class RaceIQViewModelTest {
         )
         advanceUntilIdle()
 
-        vm.applyTrackPreset(mapOf(TrackType.EXPRESSWAY to 60))
+        vm.selectChametKnownTrack(TrackType.EXPRESSWAY)
         vm.runPrediction()
         advanceUntilIdle()
 
@@ -107,7 +112,8 @@ class RaceIQViewModelTest {
         assertNotNull(predicted)
         assertNull(vm.uiState.value.inputError)
 
-        vm.selectActualHiddenTrack(TrackType.POTHOLES)
+        vm.selectChametHiddenTrack1(TrackType.HIGHWAY)
+        vm.selectChametHiddenTrack2(TrackType.POTHOLES)
         vm.selectActualWinner(Vehicle.MONSTER_TRUCK)
         vm.recordOutcome()
         advanceUntilIdle()
@@ -116,6 +122,8 @@ class RaceIQViewModelTest {
         assertTrue(afterTrain.outcomeSavedForCurrentPrediction)
         assertEquals(1, afterTrain.engineSnapshot.roundsTrained)
         assertEquals(1, afterTrain.history.size)
+        assertEquals(TrackType.HIGHWAY, afterTrain.history.first().hiddenTrack)
+        assertEquals(TrackType.POTHOLES, afterTrain.history.first().hiddenTrack2)
         assertEquals(1, storage.saveCount)
 
         vm.setSpeedMode(SpeedAggregationMode.ARITHMETIC_WEIGHTED)
@@ -126,5 +134,39 @@ class RaceIQViewModelTest {
         advanceUntilIdle()
         assertEquals(0, vm.uiState.value.engineSnapshot.roundsTrained)
         assertTrue(vm.uiState.value.history.isEmpty())
+    }
+
+    @Test
+    fun applyParsedScreenshotPopulatesStateAndTriggersAutoPrediction() = runTest(testDispatcher) {
+        val vm = RaceIQViewModel(
+            storage = FakeStorage(),
+            engine = RaceIQEngine(Random(99)),
+            computeDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        val parsed = ParsedScreenshotResult(
+            knownTrack = TrackType.DESERT,
+            knownSlot = TrackSlot.MIDDLE,
+            cards = listOf(
+                ParsedVehicleCard(0, Vehicle.ATV, 5.6, 3.5, 12.99),
+                ParsedVehicleCard(1, Vehicle.MOTORCYCLE, 36.1, 3.7, 2.03),
+                ParsedVehicleCard(2, Vehicle.STOCK_CAR, 1.2, 2.5, 58.20)
+            ),
+            warnings = emptyList()
+        )
+
+        vm.applyParsedScreenshot(parsed)
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertEquals(PredictionInputMode.CHAMET_3_SLOT, state.inputMode)
+        assertEquals(TrackType.DESERT, state.chametKnownTrack)
+        assertEquals(TrackSlot.MIDDLE, state.chametKnownSlot)
+        assertEquals(Vehicle.ATV, state.slots[0].vehicle)
+        assertEquals("5.6", state.slots[0].oddsText)
+        assertEquals("12.99", state.slots[0].poolText)
+        assertNotNull(state.prediction)
+        assertEquals(Vehicle.STOCK_CAR, state.prediction?.primaryPick)
     }
 }

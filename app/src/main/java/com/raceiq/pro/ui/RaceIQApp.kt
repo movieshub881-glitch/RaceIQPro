@@ -1,5 +1,8 @@
 package com.raceiq.pro.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,11 +28,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AutoGraph
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
@@ -74,7 +79,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,10 +87,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.raceiq.pro.engine.CarPrediction
+import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.RoundHistoryEntry
 import com.raceiq.pro.engine.SpeedAggregationMode
 import com.raceiq.pro.engine.SpeedMatrix
+import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.engine.VerdictType
@@ -129,7 +135,7 @@ fun RaceIQApp(viewModel: RaceIQViewModel) {
                                 color = RaceIQColors.TextPrimary
                             )
                             Text(
-                                text = "Monte Carlo • ${state.engineSnapshot.roundsTrained} রাউন্ড শেখা",
+                                text = "Chamet 3-Slot AI • ${state.engineSnapshot.roundsTrained} রাউন্ড শেখা",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = RaceIQColors.TextSecondary
                             )
@@ -178,13 +184,34 @@ fun RaceIQApp(viewModel: RaceIQViewModel) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.analyzeScreenshot(uri)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            SectionCard(title = "১. ৩টি গাড়ি ও বাজারের অডস (ঐচ্ছিক)") {
+            ScreenshotReaderCard(
+                isAnalyzing = state.isAnalyzingScreenshot,
+                statusMessage = state.screenshotStatusMessage,
+                warnings = state.screenshotWarnings,
+                onPickScreenshot = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            )
+        }
+
+        item {
+            SectionCard(title = "১. ৩টি গাড়ি ও বাজারের অডস") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     state.slots.forEachIndexed { idx, slot ->
                         VehicleSlotRow(
@@ -200,86 +227,36 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         }
 
         item {
-            SectionCard(title = "২. দৃশ্যমান ট্র্যাক সেগমেন্ট (%)") {
+            SectionCard(title = "২. ট্র্যাক কনফিগারেশন") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TrackDistributionBar(
-                        trackPercents = state.trackPercents,
-                        unknownPct = state.unknownPct
-                    )
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "জানা: ${state.knownTotalPct}%",
-                            color = RaceIQColors.PrimaryCyan,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            text = "অজানা (???): ${state.unknownPct}%",
-                            color = RaceIQColors.TextSecondary,
-                            fontSize = 13.sp
-                        )
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PresetChip("60% Exp + 40% ???") {
-                            viewModel.applyTrackPreset(mapOf(TrackType.EXPRESSWAY to 60))
-                        }
-                        PresetChip("100% Highway") {
-                            viewModel.applyTrackPreset(mapOf(TrackType.HIGHWAY to 100))
-                        }
-                        PresetChip("50% Dirt + 50% Bumpy") {
-                            viewModel.applyTrackPreset(
-                                mapOf(TrackType.DIRT to 50, TrackType.BUMPY to 50)
-                            )
-                        }
-                        PresetChip("রিসেট") {
-                            viewModel.applyTrackPreset(emptyMap())
-                        }
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TrackType.knownTypes.forEach { track ->
-                            val active = (state.trackPercents[track] ?: 0) > 0
-                            val trackColor = RaceIQColors.trackColor(track)
+                        PredictionInputMode.entries.forEach { mode ->
+                            val selected = state.inputMode == mode
                             FilterChip(
-                                selected = active,
-                                onClick = { viewModel.toggleTrackPresence(track) },
-                                label = { Text(track.label, fontSize = 12.sp) },
+                                selected = selected,
+                                onClick = { viewModel.setInputMode(mode) },
+                                label = { Text(mode.label, fontSize = 12.sp) },
+                                modifier = Modifier.weight(1f),
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = trackColor.copy(alpha = 0.22f),
-                                    selectedLabelColor = trackColor,
-                                    containerColor = RaceIQColors.SurfaceElevated,
-                                    labelColor = RaceIQColors.TextSecondary
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = active,
-                                    borderColor = RaceIQColors.SurfaceBorder,
-                                    selectedBorderColor = trackColor
+                                    selectedContainerColor = RaceIQColors.PrimaryCyan.copy(alpha = 0.2f),
+                                    selectedLabelColor = RaceIQColors.PrimaryCyan
                                 )
                             )
                         }
                     }
 
-                    state.trackPercents.entries.forEach { (track, pct) ->
-                        val maxPossible = pct + state.unknownPct
-                        TrackPercentSliderRow(
-                            track = track,
-                            pct = pct,
-                            maxPossible = maxPossible,
-                            onChange = { viewModel.setTrackPercent(track, it) }
+                    if (state.inputMode == PredictionInputMode.CHAMET_3_SLOT) {
+                        ChametThreeSlotSelector(
+                            knownTrack = state.chametKnownTrack,
+                            knownSlot = state.chametKnownSlot,
+                            onSelectTrack = { viewModel.selectChametKnownTrack(it) },
+                            onSelectSlot = { viewModel.selectChametKnownSlot(it) }
                         )
+                    } else {
+                        CustomSegmentsSelector(state = state, viewModel = viewModel)
                     }
                 }
             }
@@ -292,7 +269,7 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(1000, 2000, 5000).forEach { count ->
+                        listOf(1000, 3000, 5000).forEach { count ->
                             val selected = state.simulationCount == count
                             FilterChip(
                                 selected = selected,
@@ -361,13 +338,285 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
                 PostRaceTrainingCard(
                     state = state,
                     onSelectWinner = { viewModel.selectActualWinner(it) },
-                    onSelectHiddenTrack = { viewModel.selectActualHiddenTrack(it) },
+                    onSelectHidden1 = { viewModel.selectChametHiddenTrack1(it) },
+                    onSelectHidden2 = { viewModel.selectChametHiddenTrack2(it) },
+                    onSelectCustomHidden = { viewModel.selectActualHiddenTrack(it) },
                     onRecordOutcome = { viewModel.recordOutcome() }
                 )
             }
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun ScreenshotReaderCard(
+    isAnalyzing: Boolean,
+    statusMessage: String?,
+    warnings: List<String>,
+    onPickScreenshot: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = RaceIQColors.SurfaceCard),
+        border = BorderStroke(1.dp, RaceIQColors.PrimaryCyan.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ImageSearch,
+                        contentDescription = null,
+                        tint = RaceIQColors.PrimaryCyan,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "স্ক্রিনশট AI অ্যানালাইজার",
+                            color = RaceIQColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = "স্ক্রিনশট দিলেই গাড়ি, ট্র্যাক ও অডস অটো-রিড হবে",
+                            color = RaceIQColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            FilledTonalButton(
+                onClick = onPickScreenshot,
+                enabled = !isAnalyzing,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                if (isAnalyzing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("স্ক্রিনশট বিশ্লেষণ চলছে...")
+                } else {
+                    Icon(Icons.Outlined.ImageSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("গেমের স্ক্রিনশট সিলেক্ট করুন", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (statusMessage != null) {
+                Surface(
+                    color = RaceIQColors.HighConfidence.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, RaceIQColors.HighConfidence.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = statusMessage,
+                        color = RaceIQColors.HighConfidence,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            warnings.forEach { warn ->
+                Text(
+                    text = "⚠️ $warn",
+                    color = RaceIQColors.UpsetAlert,
+                    fontSize = 12.sp
+                )
+            }
+
+            Text(
+                text = "টিপ: Chamet Race-এ স্ক্রিনশট নিয়ে সরাসরি Share → RaceIQ Pro করলে ১ সেকেন্ডে অটো-প্রেডিক্ট পাবেন।",
+                color = RaceIQColors.TextMuted,
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChametThreeSlotSelector(
+    knownTrack: TrackType,
+    knownSlot: TrackSlot,
+    onSelectTrack: (TrackType) -> Unit,
+    onSelectSlot: (TrackSlot) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // ৩-স্লট Chamet Race প্রিভিউ বার
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TrackSlot.entries.forEach { slot ->
+                val isKnownHere = slot == knownSlot && knownTrack != TrackType.UNKNOWN
+                val slotTrack = if (isKnownHere) knownTrack else TrackType.UNKNOWN
+                val bgColor = RaceIQColors.trackColor(slotTrack)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(bgColor.copy(alpha = if (isKnownHere) 0.30f else 0.22f))
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isKnownHere) bgColor else RaceIQColors.SurfaceBorder,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onSelectSlot(slot) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isKnownHere) knownTrack.label else "???",
+                        color = if (isKnownHere) RaceIQColors.TextPrimary else RaceIQColors.TextSecondary,
+                        fontWeight = if (isKnownHere) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "দৃশ্যমান ট্র্যাক কোনটি? (১টি স্লট ১০%–৩০%, বাকি ২টি ??? স্লট ৭০%–৯০%)",
+            color = RaceIQColors.TextSecondary,
+            fontSize = 12.sp
+        )
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TrackType.entries.forEach { track ->
+                val selected = knownTrack == track
+                val trackColor = RaceIQColors.trackColor(track)
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectTrack(track) },
+                    label = {
+                        Text(
+                            text = if (track == TrackType.UNKNOWN) "??? অজানা" else track.label,
+                            fontSize = 12.sp
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = trackColor.copy(alpha = 0.25f),
+                        selectedLabelColor = trackColor,
+                        containerColor = RaceIQColors.SurfaceElevated,
+                        labelColor = RaceIQColors.TextSecondary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = RaceIQColors.SurfaceBorder,
+                        selectedBorderColor = trackColor
+                    )
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomSegmentsSelector(state: RaceIQUiState, viewModel: RaceIQViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        TrackDistributionBar(
+            trackPercents = state.trackPercents,
+            unknownPct = state.unknownPct
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "জানা: ${state.knownTotalPct}%",
+                color = RaceIQColors.PrimaryCyan,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp
+            )
+            Text(
+                text = "অজানা (???): ${state.unknownPct}%",
+                color = RaceIQColors.TextSecondary,
+                fontSize = 13.sp
+            )
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PresetChip("20% Exp + 80% ???") {
+                viewModel.applyTrackPreset(mapOf(TrackType.EXPRESSWAY to 20))
+            }
+            PresetChip("100% Highway") {
+                viewModel.applyTrackPreset(mapOf(TrackType.HIGHWAY to 100))
+            }
+            PresetChip("50% Dirt + 50% Bumpy") {
+                viewModel.applyTrackPreset(
+                    mapOf(TrackType.DIRT to 50, TrackType.BUMPY to 50)
+                )
+            }
+            PresetChip("রিসেট") {
+                viewModel.applyTrackPreset(emptyMap())
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TrackType.knownTypes.forEach { track ->
+                val active = (state.trackPercents[track] ?: 0) > 0
+                val trackColor = RaceIQColors.trackColor(track)
+                FilterChip(
+                    selected = active,
+                    onClick = { viewModel.toggleTrackPresence(track) },
+                    label = { Text(track.label, fontSize = 12.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = trackColor.copy(alpha = 0.22f),
+                        selectedLabelColor = trackColor,
+                        containerColor = RaceIQColors.SurfaceElevated,
+                        labelColor = RaceIQColors.TextSecondary
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = active,
+                        borderColor = RaceIQColors.SurfaceBorder,
+                        selectedBorderColor = trackColor
+                    )
+                )
+            }
+        }
+
+        state.trackPercents.entries.forEach { (track, pct) ->
+            val maxPossible = pct + state.unknownPct
+            TrackPercentSliderRow(
+                track = track,
+                pct = pct,
+                maxPossible = maxPossible,
+                onChange = { viewModel.setTrackPercent(track, it) }
+            )
+        }
     }
 }
 
@@ -418,12 +667,19 @@ private fun VehicleSlotRow(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = slot.vehicle.label,
-                    color = RaceIQColors.TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                )
+                Column {
+                    Text(
+                        text = slot.vehicle.label,
+                        color = RaceIQColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        text = "বেস অডস: ${slot.vehicle.baseOdds}x",
+                        color = RaceIQColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
             }
 
             Box {
@@ -441,7 +697,7 @@ private fun VehicleSlotRow(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = vehicle.label,
+                                    text = "${vehicle.label} (${vehicle.baseOdds}x)",
                                     fontWeight = if (vehicle == slot.vehicle) FontWeight.Bold else FontWeight.Normal
                                 )
                             },
@@ -462,7 +718,7 @@ private fun VehicleSlotRow(
             OutlinedTextField(
                 value = slot.oddsText,
                 onValueChange = onOddsChange,
-                label = { Text("Odds (যেমন 2.4)", fontSize = 11.sp) },
+                label = { Text("Live Odds (যেমন 2.4)", fontSize = 11.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f),
@@ -474,7 +730,7 @@ private fun VehicleSlotRow(
             OutlinedTextField(
                 value = slot.poolText,
                 onValueChange = onPoolChange,
-                label = { Text("Pool M (যেমন 18.5)", fontSize = 11.sp) },
+                label = { Text("Pool M (যেমন 12.9)", fontSize = 11.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f),
@@ -641,6 +897,35 @@ private fun PredictionResultCard(result: PredictionResult) {
                 }
             }
 
+            if (result.valueBetVehicle != null && result.valueBetEv != null) {
+                Surface(
+                    color = RaceIQColors.HighConfidence.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, RaceIQColors.HighConfidence.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.TrendingUp,
+                            contentDescription = null,
+                            tint = RaceIQColors.HighConfidence,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "বেস্ট রিটার্ন ভ্যালু: ${result.valueBetVehicle.label} (EV ${fmt2(result.valueBetEv)}x)",
+                            color = RaceIQColors.HighConfidence,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -679,8 +964,9 @@ private fun CarPredictionRow(rank: Int, car: CarPrediction, isTop: Boolean) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val oddsLabel = car.odds?.let { " • ${fmt1(it)}x" }.orEmpty()
             Text(
-                text = "#$rank ${car.vehicle.label}",
+                text = "#$rank ${car.vehicle.label}$oddsLabel",
                 color = RaceIQColors.TextPrimary,
                 fontWeight = if (isTop) FontWeight.Bold else FontWeight.Medium,
                 fontSize = 14.sp
@@ -712,11 +998,21 @@ private fun CarPredictionRow(rank: Int, car: CarPrediction, isTop: Boolean) {
                 color = RaceIQColors.TextSecondary,
                 fontSize = 12.sp
             )
-            if (car.impliedOddsPct != null && car.valueEdgePct != null) {
-                val edgeSign = if (car.valueEdgePct >= 0) "+" else ""
-                val edgeColor = if (car.valueEdgePct >= 5.0) RaceIQColors.HighConfidence else RaceIQColors.TextSecondary
+            val ev = car.expectedValue
+            val edge = car.valueEdgePct
+            if (ev != null) {
+                val evColor = if (ev >= 1.05) RaceIQColors.HighConfidence else RaceIQColors.TextSecondary
                 Text(
-                    text = "Edge: $edgeSign${fmt1(car.valueEdgePct)}%",
+                    text = "EV: ${fmt2(ev)}x",
+                    color = evColor,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp
+                )
+            } else if (edge != null) {
+                val edgeSign = if (edge >= 0) "+" else ""
+                val edgeColor = if (edge >= 5.0) RaceIQColors.HighConfidence else RaceIQColors.TextSecondary
+                Text(
+                    text = "Edge: $edgeSign${fmt1(edge)}%",
                     color = edgeColor,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp
@@ -731,7 +1027,9 @@ private fun CarPredictionRow(rank: Int, car: CarPrediction, isTop: Boolean) {
 private fun PostRaceTrainingCard(
     state: RaceIQUiState,
     onSelectWinner: (Vehicle) -> Unit,
-    onSelectHiddenTrack: (TrackType) -> Unit,
+    onSelectHidden1: (TrackType) -> Unit,
+    onSelectHidden2: (TrackType) -> Unit,
+    onSelectCustomHidden: (TrackType) -> Unit,
     onRecordOutcome: () -> Unit
 ) {
     SectionCard(title = "৪. রেসের আসল ফলাফল সেভ (Self-Learning)") {
@@ -755,7 +1053,43 @@ private fun PostRaceTrainingCard(
                 }
             }
 
-            if (state.unknownPct >= 5) {
+            if (state.inputMode == PredictionInputMode.CHAMET_3_SLOT) {
+                Text(
+                    text = "১ম ??? স্লটে কোন ট্র্যাক ছিল?",
+                    color = RaceIQColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TrackType.knownTypes.forEach { track ->
+                        FilterChip(
+                            selected = state.chametHiddenTrack1 == track,
+                            onClick = { onSelectHidden1(track) },
+                            label = { Text(track.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "২য় ??? স্লটে কোন ট্র্যাক ছিল?",
+                    color = RaceIQColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TrackType.knownTypes.forEach { track ->
+                        FilterChip(
+                            selected = state.chametHiddenTrack2 == track,
+                            onClick = { onSelectHidden2(track) },
+                            label = { Text(track.label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+            } else if (state.unknownPct >= 5) {
                 Text(
                     text = "অজানা (${state.unknownPct}%) অংশে কোন ট্র্যাক ছিল?",
                     color = RaceIQColors.TextSecondary,
@@ -769,7 +1103,7 @@ private fun PostRaceTrainingCard(
                         val selected = state.selectedHiddenTrack == track
                         FilterChip(
                             selected = selected,
-                            onClick = { onSelectHiddenTrack(track) },
+                            onClick = { onSelectCustomHidden(track) },
                             label = { Text(track.label, fontSize = 12.sp) }
                         )
                     }
@@ -1095,7 +1429,8 @@ private fun HistoryItemRow(entry: RoundHistoryEntry) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            val hiddenText = entry.hiddenTrack?.let { " + ???:${it.label}" } ?: ""
+            val hiddenLabels = listOfNotNull(entry.hiddenTrack, entry.hiddenTrack2).joinToString(", ") { it.label }
+            val hiddenText = if (hiddenLabels.isNotEmpty()) " + ???:($hiddenLabels)" else ""
             Text(
                 text = "${entry.primaryVisibleTrack.label}$hiddenText",
                 color = RaceIQColors.TextPrimary,
@@ -1185,3 +1520,4 @@ private fun PresetChip(label: String, onClick: () -> Unit) {
 }
 
 private fun fmt1(value: Double): String = String.format(Locale.US, "%.1f", value)
+private fun fmt2(value: Double): String = String.format(Locale.US, "%.2f", value)

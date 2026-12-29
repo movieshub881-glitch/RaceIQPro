@@ -5,7 +5,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /**
- * প্রফেশনাল মন্টে কার্লো + পার্সেন্টেজ-ওয়েটেড + সেলফ-লার্নিং প্রেডিকশন ইঞ্জিন
+ * প্রফেশনাল Chamet Race ৩-স্লট মন্টে কার্লো + পার্সেন্টেজ-ওয়েটেড + সেলফ-লার্নিং প্রেডিকশন ইঞ্জিন
  */
 class RaceIQEngine(
     private val random: Random = Random.Default,
@@ -76,6 +76,32 @@ class RaceIQEngine(
         }
     }
 
+    /**
+     * Chamet Race ৩-স্লট রাউন্ড শেষে ২টি লুকানো ট্র্যাক ও জয়ী গাড়ি থেকে ইঞ্জিনকে শেখায়
+     */
+    fun trainChametRound(
+        knownTrack: TrackType,
+        hiddenTrack1: TrackType?,
+        hiddenTrack2: TrackType?,
+        predictedWinner: Vehicle?,
+        actualWinner: Vehicle
+    ) {
+        val hiddenMap = mutableMapOf<TrackType, Double>()
+        val validHidden = listOfNotNull(hiddenTrack1, hiddenTrack2).filter { it != TrackType.UNKNOWN }
+        if (validHidden.size == 2) {
+            hiddenMap[validHidden[0]] = (hiddenMap[validHidden[0]] ?: 0.0) + 0.40
+            hiddenMap[validHidden[1]] = (hiddenMap[validHidden[1]] ?: 0.0) + 0.40
+        } else if (validHidden.size == 1) {
+            hiddenMap[validHidden[0]] = 0.80
+        }
+        trainRound(
+            visibleTrack = knownTrack,
+            actualHiddenSegments = hiddenMap,
+            predictedWinner = predictedWinner,
+            actualWinner = actualWinner
+        )
+    }
+
     fun trainRound(
         visibleTrack: TrackType,
         actualHiddenSegments: Map<TrackType, Double>,
@@ -120,16 +146,83 @@ class RaceIQEngine(
         }
     }
 
+    /**
+     * Chamet Race-এর বাস্তব ৩-স্লট ট্র্যাক মডেল অনুযায়ী প্রেডিকশন:
+     * ১টি দৃশ্যমান স্লট (ভিডিও বিশ্লেষণ অনুযায়ী ১০%–৩০% দৈর্ঘ্য) + ২টি স্বাধীন ??? স্লট (৭০%–৯০% দৈর্ঘ্য)
+     */
+    fun predictChamet3Slot(
+        entries: List<RaceEntry>,
+        knownTrack: TrackType,
+        simulations: Int = 3000,
+        minKnownFraction: Double = CHAMET_MIN_KNOWN_FRACTION,
+        maxKnownFraction: Double = CHAMET_MAX_KNOWN_FRACTION
+    ): PredictionResult {
+        validateEntriesAndSimulations(entries, simulations)
+        require(minKnownFraction > 0.0 && maxKnownFraction <= 0.90 && minKnownFraction <= maxKnownFraction) {
+            "Invalid known fraction range: $minKnownFraction..$maxKnownFraction"
+        }
+
+        val state = snapshot()
+        val allKnownTypes = TrackType.knownTypes
+        val winCounts = entries.associate { it.vehicle to 0 }.toMutableMap()
+        val speedSums = entries.associate { it.vehicle to 0.0 }.toMutableMap()
+
+        var knownSumAcc = 0.0
+        repeat(simulations) {
+            val wKnown = if (knownTrack == TrackType.UNKNOWN) {
+                0.0
+            } else {
+                minKnownFraction + random.nextDouble() * (maxKnownFraction - minKnownFraction)
+            }
+            knownSumAcc += wKnown
+            val remaining = (1.0 - wKnown).coerceAtLeast(0.0)
+            val splitRatio = 0.20 + random.nextDouble() * 0.60
+            val wHidden1 = remaining * splitRatio
+            val wHidden2 = remaining * (1.0 - splitRatio)
+
+            val h1 = sampleHiddenTrack(
+                visible = if (knownTrack == TrackType.UNKNOWN) null else knownTrack,
+                allTypes = allKnownTypes,
+                countsSnapshot = state.transitionCounts
+            )
+            val h2 = sampleHiddenTrack(
+                visible = if (knownTrack == TrackType.UNKNOWN) null else knownTrack,
+                allTypes = allKnownTypes,
+                countsSnapshot = state.transitionCounts
+            )
+
+            val segments = buildList {
+                if (wKnown > 0.0 && knownTrack != TrackType.UNKNOWN) add(knownTrack to wKnown)
+                add(h1 to wHidden1)
+                add(h2 to wHidden2)
+            }
+
+            runSingleTrial(
+                entries = entries,
+                segments = segments,
+                mode = state.speedMode,
+                winCounts = winCounts,
+                speedSums = speedSums
+            )
+        }
+
+        val avgUnknownPct = (1.0 - (knownSumAcc / simulations)) * 100.0
+        return buildPredictionResult(
+            entries = entries,
+            simulations = simulations,
+            unknownPctDisplay = avgUnknownPct,
+            state = state,
+            winCounts = winCounts,
+            speedSums = speedSums
+        )
+    }
+
     fun predict(
         entries: List<RaceEntry>,
         visibleSegments: Map<TrackType, Double>,
         simulations: Int = 1000
     ): PredictionResult {
-        require(entries.size == 3) { "Exactly 3 vehicles are required." }
-        require(entries.map { it.vehicle }.distinct().size == 3) {
-            "All 3 competing vehicles must be distinct."
-        }
-        require(simulations > 0) { "Simulations count must be positive." }
+        validateEntriesAndSimulations(entries, simulations)
 
         visibleSegments.forEach { (track, pct) ->
             require(pct.isFinite() && pct >= 0.0) {
@@ -160,43 +253,93 @@ class RaceIQEngine(
         val speedSums = entries.associate { it.vehicle to 0.0 }.toMutableMap()
 
         repeat(simulations) {
-            // লুকানো (%) অংশের জন্য হিস্ট্রি-ভিত্তিক স্যাম্পলিং
-            val hiddenTrack = if (unknownPct > 0.005) {
-                sampleHiddenTrack(primaryVisible, allKnownTypes, state.transitionCounts)
-            } else {
-                primaryVisible ?: TrackType.HIGHWAY
-            }
-
-            var bestVehicle = entries.first().vehicle
-            var bestSpeed = -1.0
-            var tieCount = 0
-
-            for (entry in entries) {
-                val baseSpeed = computeEffectiveSpeed(
-                    vehicle = entry.vehicle,
-                    knownTracks = knownTracks,
-                    unknownPct = unknownPct,
-                    hiddenTrack = hiddenTrack,
-                    mode = state.speedMode
-                )
-                // সামান্য ফিজিক্স নয়েজ (রিয়াল-টাইম রেস ভ্যারিয়েন্স)
-                val effSpeed = baseSpeed * (0.985 + random.nextDouble() * 0.03)
-
-                speedSums[entry.vehicle] = (speedSums[entry.vehicle] ?: 0.0) + effSpeed
-                if (effSpeed > bestSpeed + 1e-9) {
-                    bestSpeed = effSpeed
-                    bestVehicle = entry.vehicle
-                    tieCount = 1
-                } else if (abs(effSpeed - bestSpeed) <= 1e-9) {
-                    tieCount += 1
-                    if (random.nextInt(tieCount) == 0) {
-                        bestVehicle = entry.vehicle
+            val segments = buildList {
+                knownTracks.forEach { (track, pct) -> add(track to pct) }
+                if (unknownPct > 0.005) {
+                    if (knownTracks.size <= 1 && unknownPct >= 0.50) {
+                        // বড় অজানা অংশ থাকলে ২টি স্বাধীন লুকানো সেগমেন্টে ভাগ করে সিমুলেট
+                        val split = 0.25 + random.nextDouble() * 0.50
+                        val h1 = sampleHiddenTrack(primaryVisible, allKnownTypes, state.transitionCounts)
+                        val h2 = sampleHiddenTrack(primaryVisible, allKnownTypes, state.transitionCounts)
+                        add(h1 to (unknownPct * split))
+                        add(h2 to (unknownPct * (1.0 - split)))
+                    } else {
+                        val hiddenTrack = sampleHiddenTrack(primaryVisible, allKnownTypes, state.transitionCounts)
+                        add(hiddenTrack to unknownPct)
                     }
                 }
             }
-            winCounts[bestVehicle] = (winCounts[bestVehicle] ?: 0) + 1
+
+            runSingleTrial(
+                entries = entries,
+                segments = segments,
+                mode = state.speedMode,
+                winCounts = winCounts,
+                speedSums = speedSums
+            )
         }
 
+        return buildPredictionResult(
+            entries = entries,
+            simulations = simulations,
+            unknownPctDisplay = unknownPct * 100.0,
+            state = state,
+            winCounts = winCounts,
+            speedSums = speedSums
+        )
+    }
+
+    private fun validateEntriesAndSimulations(entries: List<RaceEntry>, simulations: Int) {
+        require(entries.size == 3) { "Exactly 3 vehicles are required." }
+        require(entries.map { it.vehicle }.distinct().size == 3) {
+            "All 3 competing vehicles must be distinct."
+        }
+        require(simulations > 0) { "Simulations count must be positive." }
+    }
+
+    private fun runSingleTrial(
+        entries: List<RaceEntry>,
+        segments: List<Pair<TrackType, Double>>,
+        mode: SpeedAggregationMode,
+        winCounts: MutableMap<Vehicle, Int>,
+        speedSums: MutableMap<Vehicle, Double>
+    ) {
+        var bestVehicle = entries.first().vehicle
+        var bestSpeed = -1.0
+        var tieCount = 0
+
+        for (entry in entries) {
+            val baseSpeed = computeEffectiveSpeed(
+                vehicle = entry.vehicle,
+                segments = segments,
+                mode = mode
+            )
+            // রিয়াল-টাইম রেস ভ্যারিয়েন্স (+/- ২.৫%)
+            val effSpeed = baseSpeed * (0.975 + random.nextDouble() * 0.05)
+
+            speedSums[entry.vehicle] = (speedSums[entry.vehicle] ?: 0.0) + effSpeed
+            if (effSpeed > bestSpeed + 1e-9) {
+                bestSpeed = effSpeed
+                bestVehicle = entry.vehicle
+                tieCount = 1
+            } else if (abs(effSpeed - bestSpeed) <= 1e-9) {
+                tieCount += 1
+                if (random.nextInt(tieCount) == 0) {
+                    bestVehicle = entry.vehicle
+                }
+            }
+        }
+        winCounts[bestVehicle] = (winCounts[bestVehicle] ?: 0) + 1
+    }
+
+    private fun buildPredictionResult(
+        entries: List<RaceEntry>,
+        simulations: Int,
+        unknownPctDisplay: Double,
+        state: EngineSnapshot,
+        winCounts: Map<Vehicle, Int>,
+        speedSums: Map<Vehicle, Double>
+    ): PredictionResult {
         val impliedProbsByVehicle = computeImpliedMarketProbs(entries)
         val hasMarketSignals = impliedProbsByVehicle.size == entries.size
 
@@ -224,6 +367,8 @@ class RaceIQEngine(
             val mathPct = item.mathProb * 100.0
             val impliedPct = item.impliedProb?.times(100.0)
             val edgePct = impliedPct?.let { mathPct - it }
+            val liveOdds = item.entry.odds?.takeIf { it.isFinite() && it > 0.0 }
+            val ev = liveOdds?.let { item.mathProb * it }
             CarPrediction(
                 vehicle = item.entry.vehicle,
                 expectedSpeed = item.avgSpeed,
@@ -231,6 +376,7 @@ class RaceIQEngine(
                 mathWinProbabilityPct = mathPct,
                 impliedOddsPct = impliedPct,
                 valueEdgePct = edgePct,
+                expectedValue = ev,
                 odds = item.entry.odds,
                 poolMillions = item.entry.poolMillions
             )
@@ -249,12 +395,22 @@ class RaceIQEngine(
         val margin = abs(top.winProbabilityPct - second.winProbabilityPct)
 
         val crowdFavorite = findCrowdFavorite(entries)
+        val bestValueCar = ranked
+            .filter {
+                (it.expectedValue ?: 0.0) >= POSITIVE_EV_THRESHOLD &&
+                    it.mathWinProbabilityPct >= MIN_VALUE_BET_WIN_PCT
+            }
+            .maxByOrNull { it.expectedValue ?: 0.0 }
 
         val (verdict, pick, reason) = when {
             margin < SKIP_MARGIN_THRESHOLD_PCT -> Triple(
                 VerdictType.SKIP,
                 null,
-                "ব্যবধান খুব কম (${formatPct(margin)}%) — ঝুঁকি এড়িয়ে যান"
+                if (bestValueCar != null) {
+                    "ব্যবধান খুব কম (${formatPct(margin)}%) — সরাসরি পিক ঝুঁকিপূর্ণ; তবে ${bestValueCar.vehicle.label}-এ ভ্যালু রয়েছে (EV ${format2(bestValueCar.expectedValue!!)}x)"
+                } else {
+                    "ব্যবধান খুব কম (${formatPct(margin)}%) — ঝুঁকি এড়িয়ে যান"
+                }
             )
             crowdFavorite != null && crowdFavorite != mathLeader -> Triple(
                 VerdictType.UPSET_ALERT,
@@ -283,9 +439,11 @@ class RaceIQEngine(
             mathLeader = mathLeader,
             confidenceMarginPct = margin,
             mathMarginPct = mathMargin,
-            unknownTrackPct = unknownPct * 100.0,
+            unknownTrackPct = unknownPctDisplay,
             usedSpeedWeight = if (hasMarketSignals) state.speedWeight else 1.0,
             usedOddsWeight = if (hasMarketSignals) state.oddsWeight else 0.0,
+            valueBetVehicle = bestValueCar?.vehicle,
+            valueBetEv = bestValueCar?.expectedValue,
             reason = reason,
             rankedCars = ranked
         )
@@ -293,34 +451,25 @@ class RaceIQEngine(
 
     private fun computeEffectiveSpeed(
         vehicle: Vehicle,
-        knownTracks: Map<TrackType, Double>,
-        unknownPct: Double,
-        hiddenTrack: TrackType,
+        segments: List<Pair<TrackType, Double>>,
         mode: SpeedAggregationMode
     ): Double {
         return when (mode) {
             SpeedAggregationMode.HARMONIC_DISTANCE -> {
                 var totalWeight = 0.0
                 var totalTime = 0.0
-                for ((t, pct) in knownTracks) {
+                for ((t, pct) in segments) {
+                    if (pct <= 0.0) continue
                     val spd = SpeedMatrix.getSpeed(t, vehicle).coerceAtLeast(1.0)
                     totalWeight += pct
                     totalTime += pct / spd
-                }
-                if (unknownPct > 0.005) {
-                    val spd = SpeedMatrix.getSpeed(hiddenTrack, vehicle).coerceAtLeast(1.0)
-                    totalWeight += unknownPct
-                    totalTime += unknownPct / spd
                 }
                 if (totalTime > 0.0 && totalWeight > 0.0) totalWeight / totalTime else 80.0
             }
             SpeedAggregationMode.ARITHMETIC_WEIGHTED -> {
                 var effSpeed = 0.0
-                for ((t, pct) in knownTracks) {
+                for ((t, pct) in segments) {
                     effSpeed += pct * SpeedMatrix.getSpeed(t, vehicle)
-                }
-                if (unknownPct > 0.005) {
-                    effSpeed += unknownPct * SpeedMatrix.getSpeed(hiddenTrack, vehicle)
                 }
                 effSpeed
             }
@@ -354,7 +503,6 @@ class RaceIQEngine(
             val minOdds = validOdds.minOf { it.odds!! }
             val leaders = validOdds.filter { abs(it.odds!! - minOdds) < 1e-6 }
             if (leaders.size == 1) return leaders.first().vehicle
-            // অডস সমান হলে পুল দেখে নির্ণয়
             return leaders.maxByOrNull { it.poolMillions ?: 0.0 }?.vehicle
         }
         val validPools = entries.filter { it.poolMillions != null && it.poolMillions.isFinite() && it.poolMillions > 0.0 }
@@ -384,6 +532,7 @@ class RaceIQEngine(
     }
 
     private fun formatPct(value: Double): String = String.format(Locale.US, "%.1f", value)
+    private fun format2(value: Double): String = String.format(Locale.US, "%.2f", value)
 
     private data class TempCarScore(
         val entry: RaceEntry,
@@ -394,9 +543,13 @@ class RaceIQEngine(
     )
 
     companion object {
-        const val DEFAULT_SPEED_WEIGHT = 0.75
-        const val MIN_SPEED_WEIGHT = 0.55
-        const val MAX_SPEED_WEIGHT = 0.90
+        const val DEFAULT_SPEED_WEIGHT = 0.85
+        const val MIN_SPEED_WEIGHT = 0.60
+        const val MAX_SPEED_WEIGHT = 0.95
+        const val CHAMET_MIN_KNOWN_FRACTION = 0.10
+        const val CHAMET_MAX_KNOWN_FRACTION = 0.30
+        const val POSITIVE_EV_THRESHOLD = 1.05
+        const val MIN_VALUE_BET_WIN_PCT = 10.0
         private const val WRONG_SPEED_STEP = 0.01
         private const val CORRECT_SPEED_STEP = 0.005
         private const val SKIP_MARGIN_THRESHOLD_PCT = 10.0

@@ -1,18 +1,23 @@
 package com.raceiq.pro.ui
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.raceiq.pro.data.EnginePreferencesRepository
 import com.raceiq.pro.data.EngineStorage
 import com.raceiq.pro.engine.EngineSnapshot
+import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.RaceEntry
 import com.raceiq.pro.engine.RaceIQEngine
 import com.raceiq.pro.engine.RoundHistoryEntry
 import com.raceiq.pro.engine.SpeedAggregationMode
+import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
+import com.raceiq.pro.ocr.ParsedScreenshotResult
+import com.raceiq.pro.ocr.ScreenshotAnalyzer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class VehicleSlotUi(
     val vehicle: Vehicle,
@@ -30,17 +36,24 @@ data class VehicleSlotUi(
 )
 
 data class RaceIQUiState(
+    val inputMode: PredictionInputMode = PredictionInputMode.CHAMET_3_SLOT,
+    val chametKnownTrack: TrackType = TrackType.EXPRESSWAY,
+    val chametKnownSlot: TrackSlot = TrackSlot.MIDDLE,
+    val chametHiddenTrack1: TrackType = TrackType.POTHOLES,
+    val chametHiddenTrack2: TrackType = TrackType.DIRT,
     val slots: List<VehicleSlotUi> = listOf(
         VehicleSlotUi(Vehicle.SUPERCAR),
         VehicleSlotUi(Vehicle.SUV),
         VehicleSlotUi(Vehicle.MONSTER_TRUCK)
     ),
     val trackPercents: Map<TrackType, Int> = mapOf(
-        TrackType.EXPRESSWAY to 60,
-        TrackType.DIRT to 20
+        TrackType.EXPRESSWAY to 20
     ),
-    val simulationCount: Int = 2000,
+    val simulationCount: Int = 3000,
     val isSimulating: Boolean = false,
+    val isAnalyzingScreenshot: Boolean = false,
+    val screenshotStatusMessage: String? = null,
+    val screenshotWarnings: List<String> = emptyList(),
     val prediction: PredictionResult? = null,
     val inputError: String? = null,
     val selectedActualWinner: Vehicle? = null,
@@ -57,6 +70,7 @@ data class RaceIQUiState(
 class RaceIQViewModel(
     private val storage: EngineStorage,
     private val engine: RaceIQEngine = RaceIQEngine(),
+    private val screenshotAnalyzer: ScreenshotAnalyzer? = null,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
 
@@ -74,6 +88,40 @@ class RaceIQViewModel(
                 )
             }
         }
+    }
+
+    fun setInputMode(mode: PredictionInputMode) {
+        _uiState.update {
+            it.copy(
+                inputMode = mode,
+                inputError = null,
+                outcomeRecordedMessage = null
+            )
+        }
+    }
+
+    fun selectChametKnownTrack(track: TrackType) {
+        _uiState.update {
+            it.copy(
+                chametKnownTrack = track,
+                inputError = null,
+                outcomeRecordedMessage = null
+            )
+        }
+    }
+
+    fun selectChametKnownSlot(slot: TrackSlot) {
+        _uiState.update { it.copy(chametKnownSlot = slot) }
+    }
+
+    fun selectChametHiddenTrack1(track: TrackType) {
+        if (track == TrackType.UNKNOWN) return
+        _uiState.update { it.copy(chametHiddenTrack1 = track) }
+    }
+
+    fun selectChametHiddenTrack2(track: TrackType) {
+        if (track == TrackType.UNKNOWN) return
+        _uiState.update { it.copy(chametHiddenTrack2 = track) }
     }
 
     fun selectVehicle(slotIndex: Int, newVehicle: Vehicle) {
@@ -142,7 +190,7 @@ class RaceIQViewModel(
             setTrackPercent(track, 0)
         } else {
             val remaining = _uiState.value.unknownPct
-            val defaultAdd = remaining.coerceAtMost(25)
+            val defaultAdd = remaining.coerceAtMost(20)
             if (defaultAdd > 0) {
                 setTrackPercent(track, defaultAdd)
             }
@@ -167,6 +215,83 @@ class RaceIQViewModel(
     fun setSimulationCount(count: Int) {
         if (count <= 0) return
         _uiState.update { it.copy(simulationCount = count) }
+    }
+
+    fun analyzeScreenshot(uri: Uri) {
+        val analyzer = screenshotAnalyzer ?: return
+        _uiState.update {
+            it.copy(
+                isAnalyzingScreenshot = true,
+                screenshotStatusMessage = null,
+                screenshotWarnings = emptyList(),
+                inputError = null
+            )
+        }
+        viewModelScope.launch {
+            val parsedResult = runCatching {
+                withContext(computeDispatcher) {
+                    analyzer.analyze(uri)
+                }
+            }
+            parsedResult.onSuccess { parsed ->
+                applyParsedScreenshot(parsed)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAnalyzingScreenshot = false,
+                        inputError = "স্ক্রিনশট পড়া যায়নি: ${err.localizedMessage ?: "অজানা ত্রুটি"}"
+                    )
+                }
+            }
+        }
+    }
+
+    internal fun applyParsedScreenshot(parsed: ParsedScreenshotResult) {
+        val current = _uiState.value
+        val nextSlots = current.slots.toMutableList()
+
+        // ডুপ্লিকেট এড়িয়ে ৩টি গাড়ির স্লট আপডেট
+        val assignedVehicles = mutableSetOf<Vehicle>()
+        for (i in 0..2) {
+            val card = parsed.cards.getOrNull(i)
+            val parsedVehicle = card?.vehicle
+            if (parsedVehicle != null && parsedVehicle !in assignedVehicles) {
+                assignedVehicles += parsedVehicle
+                nextSlots[i] = VehicleSlotUi(
+                    vehicle = parsedVehicle,
+                    oddsText = card.liveOdds?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
+                    poolText = card.poolMillions?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+                )
+            } else {
+                // আগের গাড়ি রাখা হচ্ছে যদি সেটি অন্য স্লটে ব্যবহৃত না হয়ে থাকে
+                val fallback = (listOf(nextSlots[i].vehicle) + Vehicle.entries)
+                    .first { it !in assignedVehicles }
+                assignedVehicles += fallback
+                nextSlots[i] = VehicleSlotUi(
+                    vehicle = fallback,
+                    oddsText = card?.liveOdds?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
+                    poolText = card?.poolMillions?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+                )
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                inputMode = PredictionInputMode.CHAMET_3_SLOT,
+                chametKnownTrack = parsed.knownTrack ?: it.chametKnownTrack,
+                chametKnownSlot = parsed.knownSlot ?: it.chametKnownSlot,
+                slots = nextSlots,
+                isAnalyzingScreenshot = false,
+                screenshotStatusMessage = "স্ক্রিনশট রিড: ${parsed.summaryText()}",
+                screenshotWarnings = parsed.warnings,
+                inputError = null,
+                outcomeRecordedMessage = null
+            )
+        }
+
+        if (parsed.isComplete) {
+            runPrediction()
+        }
     }
 
     fun runPrediction() {
@@ -201,21 +326,30 @@ class RaceIQViewModel(
             parsedEntries += RaceEntry(vehicle = slot.vehicle, odds = odds, poolMillions = pool)
         }
 
-        val visibleFractions = snapshotState.trackPercents.mapValues { (_, pct) -> pct / 100.0 }
         val sims = snapshotState.simulationCount
+        val mode = snapshotState.inputMode
+        val knownTrack = snapshotState.chametKnownTrack
+        val visibleFractions = snapshotState.trackPercents.mapValues { (_, pct) -> pct / 100.0 }
 
         _uiState.update { it.copy(isSimulating = true, inputError = null) }
 
         viewModelScope.launch {
             val result = withContext(computeDispatcher) {
-                engine.predict(
-                    entries = parsedEntries,
-                    visibleSegments = visibleFractions,
-                    simulations = sims
-                )
+                when (mode) {
+                    PredictionInputMode.CHAMET_3_SLOT -> engine.predictChamet3Slot(
+                        entries = parsedEntries,
+                        knownTrack = knownTrack,
+                        simulations = sims
+                    )
+                    PredictionInputMode.CUSTOM_SEGMENTS -> engine.predict(
+                        entries = parsedEntries,
+                        visibleSegments = visibleFractions,
+                        simulations = sims
+                    )
+                }
             }
             val suggestedHidden = TrackType.knownTypes.firstOrNull {
-                it !in snapshotState.trackPercents.keys
+                it != knownTrack && it !in snapshotState.trackPercents.keys
             } ?: TrackType.POTHOLES
 
             _uiState.update {
@@ -246,27 +380,42 @@ class RaceIQViewModel(
         val winner = state.selectedActualWinner ?: return
         if (state.outcomeSavedForCurrentPrediction) return
 
-        val primaryVisible = state.trackPercents.maxByOrNull { it.value }?.key ?: TrackType.UNKNOWN
-        val unknownFraction = state.unknownPct / 100.0
-        val actualHiddenSegments = if (unknownFraction >= 0.05) {
-            mapOf(state.selectedHiddenTrack to unknownFraction)
-        } else {
-            emptyMap()
-        }
+        val primaryVisible: TrackType
+        val hidden1: TrackType?
+        val hidden2: TrackType?
 
-        engine.trainRound(
-            visibleTrack = primaryVisible,
-            actualHiddenSegments = actualHiddenSegments,
-            predictedWinner = prediction.primaryPick,
-            actualWinner = winner
-        )
+        if (state.inputMode == PredictionInputMode.CHAMET_3_SLOT) {
+            primaryVisible = state.chametKnownTrack
+            hidden1 = state.chametHiddenTrack1
+            hidden2 = state.chametHiddenTrack2
+            engine.trainChametRound(
+                knownTrack = primaryVisible,
+                hiddenTrack1 = hidden1,
+                hiddenTrack2 = hidden2,
+                predictedWinner = prediction.primaryPick,
+                actualWinner = winner
+            )
+        } else {
+            primaryVisible = state.trackPercents.maxByOrNull { it.value }?.key ?: TrackType.UNKNOWN
+            val unknownFraction = state.unknownPct / 100.0
+            hidden1 = if (unknownFraction >= 0.05) state.selectedHiddenTrack else null
+            hidden2 = null
+            val actualHiddenSegments = if (hidden1 != null) mapOf(hidden1 to unknownFraction) else emptyMap()
+            engine.trainRound(
+                visibleTrack = primaryVisible,
+                actualHiddenSegments = actualHiddenSegments,
+                predictedWinner = prediction.primaryPick,
+                actualWinner = winner
+            )
+        }
 
         val updatedSnapshot = engine.snapshot()
         val newEntry = RoundHistoryEntry(
             id = System.nanoTime(),
             timestampMillis = System.currentTimeMillis(),
             primaryVisibleTrack = primaryVisible,
-            hiddenTrack = if (unknownFraction >= 0.05) state.selectedHiddenTrack else null,
+            hiddenTrack = hidden1,
+            hiddenTrack2 = hidden2,
             predictedWinner = prediction.primaryPick,
             actualWinner = winner,
             verdict = prediction.verdict,
@@ -330,10 +479,16 @@ class RaceIQViewModel(
         return sb.toString()
     }
 
-    class Factory(private val storage: EngineStorage) : ViewModelProvider.Factory {
+    class Factory(
+        private val storage: EngineStorage,
+        private val screenshotAnalyzer: ScreenshotAnalyzer? = null
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return RaceIQViewModel(storage = storage) as T
+            return RaceIQViewModel(
+                storage = storage,
+                screenshotAnalyzer = screenshotAnalyzer
+            ) as T
         }
     }
 }

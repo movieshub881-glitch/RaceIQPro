@@ -262,4 +262,43 @@ class RaceIQEngineTest {
         assertEquals(100.0, result.unknownTrackPct, 0.01)
         assertEquals(100.0, result.rankedCars.sumOf { it.winProbabilityPct }, 0.01)
     }
+
+    @Test
+    fun chamet3SlotSimulates10To30KnownAndComputesPositiveEvValueBet() {
+        val engine = RaceIQEngine(Random(77))
+        // Mirrors Video 1 (Race 1 at lock-in): Desert known + ATV 6.6x, Motorcycle 36.1x, Stock Car 1.2x
+        val entries = listOf(
+            RaceEntry(Vehicle.ATV, odds = 6.6, poolMillions = 12.99),
+            RaceEntry(Vehicle.MOTORCYCLE, odds = 36.1, poolMillions = 2.03),
+            RaceEntry(Vehicle.STOCK_CAR, odds = 1.2, poolMillions = 58.20)
+        )
+        val result = engine.predictChamet3Slot(
+            entries = entries,
+            knownTrack = TrackType.DESERT,
+            simulations = 3000
+        )
+
+        assertTrue("Expected unknownTrackPct in 70..90, got ${result.unknownTrackPct}", result.unknownTrackPct in 70.0..90.0)
+        assertEquals(Vehicle.STOCK_CAR, result.primaryPick)
+        assertEquals(VerdictType.HIGH_CONFIDENCE, result.verdict)
+        val atvPred = result.rankedCars.first { it.vehicle == Vehicle.ATV }
+        assertNotNull(atvPred.expectedValue)
+        assertTrue("Expected ATV EV > 1.0, got ${atvPred.expectedValue}", (atvPred.expectedValue ?: 0.0) > 1.0)
+        assertEquals(Vehicle.ATV, result.valueBetVehicle)
+    }
+
+    @Test
+    fun trainChametRoundRecordsBothHiddenTracksIntoTransitions() {
+        val engine = RaceIQEngine(Random(33))
+        engine.trainChametRound(
+            knownTrack = TrackType.DESERT,
+            hiddenTrack1 = TrackType.POTHOLES,
+            hiddenTrack2 = TrackType.POTHOLES,
+            predictedWinner = Vehicle.STOCK_CAR,
+            actualWinner = Vehicle.ATV
+        )
+        val snap = engine.snapshot()
+        assertEquals(1, snap.roundsTrained)
+        assertEquals(80, snap.transitionCounts[TrackType.DESERT]?.get(TrackType.POTHOLES))
+    }
 }

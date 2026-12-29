@@ -40,6 +40,7 @@ class EngineStateCodecTest {
                 timestampMillis = 1700000000000L,
                 primaryVisibleTrack = TrackType.EXPRESSWAY,
                 hiddenTrack = TrackType.POTHOLES,
+                hiddenTrack2 = TrackType.DIRT,
                 predictedWinner = Vehicle.SUPERCAR,
                 actualWinner = Vehicle.MONSTER_TRUCK,
                 verdict = VerdictType.UPSET_ALERT,
