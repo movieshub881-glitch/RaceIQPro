@@ -17,13 +17,14 @@ import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.ocr.ParsedScreenshotResult
+import com.raceiq.pro.ocr.ParsedVehicleCard
 import com.raceiq.pro.ocr.ScreenshotAnalyzer
+import com.raceiq.pro.service.LiveOverlayState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +62,8 @@ data class RaceIQUiState(
     val outcomeSavedForCurrentPrediction: Boolean = false,
     val outcomeRecordedMessage: String? = null,
     val engineSnapshot: EngineSnapshot = EngineSnapshot(),
-    val history: List<RoundHistoryEntry> = emptyList()
+    val history: List<RoundHistoryEntry> = emptyList(),
+    val liveOverlay: LiveOverlayState = LiveOverlayState()
 ) {
     val knownTotalPct: Int get() = trackPercents.values.sum().coerceIn(0, 100)
     val unknownPct: Int get() = (100 - knownTotalPct).coerceAtLeast(0)
@@ -71,21 +73,31 @@ class RaceIQViewModel(
     private val storage: EngineStorage,
     private val engine: RaceIQEngine = RaceIQEngine(),
     private val screenshotAnalyzer: ScreenshotAnalyzer? = null,
+    private val liveOverlayFlow: StateFlow<LiveOverlayState>? = null,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(RaceIQUiState())
     val uiState: StateFlow<RaceIQUiState> = _uiState.asStateFlow()
+    private var lastSyncedOverlaySequence: Long = 0L
 
     init {
         viewModelScope.launch {
-            val saved = storage.dataFlow.first()
-            engine.restore(saved.snapshot)
-            _uiState.update {
-                it.copy(
-                    engineSnapshot = engine.snapshot(),
-                    history = saved.history
-                )
+            storage.dataFlow.collect { saved ->
+                engine.restore(saved.snapshot)
+                _uiState.update {
+                    it.copy(
+                        engineSnapshot = engine.snapshot(),
+                        history = saved.history
+                    )
+                }
+            }
+        }
+        if (liveOverlayFlow != null) {
+            viewModelScope.launch {
+                liveOverlayFlow.collect { overlay ->
+                    applyLiveOverlayState(overlay)
+                }
             }
         }
     }
@@ -248,32 +260,7 @@ class RaceIQViewModel(
 
     internal fun applyParsedScreenshot(parsed: ParsedScreenshotResult) {
         val current = _uiState.value
-        val nextSlots = current.slots.toMutableList()
-
-        // ডুপ্লিকেট এড়িয়ে ৩টি গাড়ির স্লট আপডেট
-        val assignedVehicles = mutableSetOf<Vehicle>()
-        for (i in 0..2) {
-            val card = parsed.cards.getOrNull(i)
-            val parsedVehicle = card?.vehicle
-            if (parsedVehicle != null && parsedVehicle !in assignedVehicles) {
-                assignedVehicles += parsedVehicle
-                nextSlots[i] = VehicleSlotUi(
-                    vehicle = parsedVehicle,
-                    oddsText = card.liveOdds?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
-                    poolText = card.poolMillions?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
-                )
-            } else {
-                // আগের গাড়ি রাখা হচ্ছে যদি সেটি অন্য স্লটে ব্যবহৃত না হয়ে থাকে
-                val fallback = (listOf(nextSlots[i].vehicle) + Vehicle.entries)
-                    .first { it !in assignedVehicles }
-                assignedVehicles += fallback
-                nextSlots[i] = VehicleSlotUi(
-                    vehicle = fallback,
-                    oddsText = card?.liveOdds?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
-                    poolText = card?.poolMillions?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
-                )
-            }
-        }
+        val nextSlots = buildSlotsFromCards(parsed.cards, current.slots)
 
         _uiState.update {
             it.copy(
@@ -292,6 +279,71 @@ class RaceIQViewModel(
         if (parsed.isComplete) {
             runPrediction()
         }
+    }
+
+    internal fun applyLiveOverlayState(overlay: LiveOverlayState) {
+        val shouldSyncRaceData = overlay.syncSequence > 0L && overlay.syncSequence != lastSyncedOverlaySequence
+        if (shouldSyncRaceData) {
+            lastSyncedOverlaySequence = overlay.syncSequence
+        }
+
+        _uiState.update { current ->
+            if (!shouldSyncRaceData) {
+                current.copy(liveOverlay = overlay)
+            } else {
+                val nextSlots = if (overlay.cards.isNotEmpty()) {
+                    buildSlotsFromCards(overlay.cards, current.slots)
+                } else {
+                    current.slots
+                }
+                current.copy(
+                    inputMode = PredictionInputMode.CHAMET_3_SLOT,
+                    chametKnownTrack = overlay.knownTrack ?: current.chametKnownTrack,
+                    chametKnownSlot = overlay.knownSlot ?: current.chametKnownSlot,
+                    slots = nextSlots,
+                    prediction = overlay.prediction ?: current.prediction,
+                    selectedActualWinner = overlay.detectedWinner
+                        ?: overlay.prediction?.primaryPick
+                        ?: overlay.prediction?.mathLeader
+                        ?: current.selectedActualWinner,
+                    outcomeSavedForCurrentPrediction = overlay.isOutcomeLogged,
+                    outcomeRecordedMessage = overlay.lastLoggedMessage ?: current.outcomeRecordedMessage,
+                    screenshotStatusMessage = "লাইভ অটো-লগার: ${overlay.statusMessage}",
+                    inputError = null,
+                    liveOverlay = overlay
+                )
+            }
+        }
+    }
+
+    private fun buildSlotsFromCards(
+        cards: List<ParsedVehicleCard>,
+        existingSlots: List<VehicleSlotUi>
+    ): List<VehicleSlotUi> {
+        val nextSlots = existingSlots.toMutableList()
+        val assignedVehicles = mutableSetOf<Vehicle>()
+        for (i in 0..2) {
+            val card = cards.getOrNull(i)
+            val parsedVehicle = card?.vehicle
+            if (parsedVehicle != null && parsedVehicle !in assignedVehicles) {
+                assignedVehicles += parsedVehicle
+                nextSlots[i] = VehicleSlotUi(
+                    vehicle = parsedVehicle,
+                    oddsText = card.liveOdds?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
+                    poolText = card.poolMillions?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+                )
+            } else {
+                val fallback = (listOf(nextSlots[i].vehicle) + Vehicle.entries)
+                    .first { it !in assignedVehicles }
+                assignedVehicles += fallback
+                nextSlots[i] = VehicleSlotUi(
+                    vehicle = fallback,
+                    oddsText = card?.liveOdds?.let { String.format(Locale.US, "%.1f", it) }.orEmpty(),
+                    poolText = card?.poolMillions?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+                )
+            }
+        }
+        return nextSlots
     }
 
     fun runPrediction() {
@@ -481,13 +533,17 @@ class RaceIQViewModel(
 
     class Factory(
         private val storage: EngineStorage,
-        private val screenshotAnalyzer: ScreenshotAnalyzer? = null
+        private val engine: RaceIQEngine = RaceIQEngine(),
+        private val screenshotAnalyzer: ScreenshotAnalyzer? = null,
+        private val liveOverlayFlow: StateFlow<LiveOverlayState>? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return RaceIQViewModel(
                 storage = storage,
-                screenshotAnalyzer = screenshotAnalyzer
+                engine = engine,
+                screenshotAnalyzer = screenshotAnalyzer,
+                liveOverlayFlow = liveOverlayFlow
             ) as T
         }
     }

@@ -28,7 +28,11 @@ data class ParsedScreenshotResult(
     val knownTrack: TrackType?,
     val knownSlot: TrackSlot?,
     val cards: List<ParsedVehicleCard>,
-    val warnings: List<String>
+    val detectedWinner: Vehicle? = null,
+    val hasOutcomeBanner: Boolean = false,
+    val outcomeAnchorTopY: Int? = null,
+    val rawText: String = "",
+    val warnings: List<String> = emptyList()
 ) {
     val isComplete: Boolean
         get() = knownTrack != null && cards.size == 3 && cards.all { it.vehicle != null } &&
@@ -44,27 +48,43 @@ data class ParsedScreenshotResult(
             val oddsTxt = card.liveOdds?.let { " ${String.format(Locale.US, "%.1f", it)}x" }.orEmpty()
             "$name$oddsTxt"
         }
-        return "$trackPart • $carParts"
+        val winPart = detectedWinner?.let { " | 🏆 ${it.label}" }.orEmpty()
+        return "$trackPart • $carParts$winPart"
     }
 }
 
 /**
- * Chamet Race স্ক্রিনশট থেকে OCR লাইন-গুলোর অবস্থান ও টেক্সট বিশ্লেষণ করে
- * দৃশ্যমান ট্র্যাক, স্লট, ৩টি গাড়ির নাম, লাইভ অডস এবং পুল আলাদা করে।
+ * Chamet Race স্ক্রিনশট এবং লাইভ ক্যাপচার ফ্রেম থেকে OCR লাইনগুলোর অবস্থান ও টেক্সট বিশ্লেষণ করে:
+ * 1) দৃশ্যমান ট্র্যাক ও স্লট (Left/Middle/Right)
+ * 2) ৩টি গাড়ির নাম, লাইভ অডস (5.6/3.5), এবং ডায়মন্ড পুল (12,987,007)
+ * 3) রেস শেষের ফলাফল ("ATV won, Next 9 s", "YOU WIN", "YOU LOSE")
  */
 object ChametScreenshotParser {
 
     private val oddsRegex = Regex("""(\d+(?:\.\d+)?|-)\s*/\s*(\d+(?:\.\d+)?)""")
     private val poolRegex = Regex("""\b(\d{1,3}(?:,\d{3})+|\d{5,})\b""")
+    private val winnerLineRegex = Regex(
+        """\b(?:won|wins?|winner|champion|victory|1st)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val outcomeBannerRegex = Regex(
+        """\b(?:you\s*win|you\s*lose|congratulations|congrats|defeat|try\s*again|reward|next\s*\d+\s*s)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val joinedWonRegex = Regex(
+        """\b(monster|sports?\s*car|super\s*car|stock\s*car|motor\s*cycle|atv|orv|suv|car)(won|wins?)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val vehicleMatchers: List<Pair<Regex, Vehicle>> = listOf(
         Regex("""\bmonster\s*truck\b""", RegexOption.IGNORE_CASE) to Vehicle.MONSTER_TRUCK,
         Regex("""\bsports?\s*car\b""", RegexOption.IGNORE_CASE) to Vehicle.SPORTS_CAR,
-        Regex("""\bstock\s*car\b""", RegexOption.IGNORE_CASE) to Vehicle.STOCK_CAR,
+        Regex("""\bst[o0]ck\s*car\b""", RegexOption.IGNORE_CASE) to Vehicle.STOCK_CAR,
         Regex("""\bsuper\s*car\b""", RegexOption.IGNORE_CASE) to Vehicle.SUPERCAR,
-        Regex("""\bmotor\s*cycle\b""", RegexOption.IGNORE_CASE) to Vehicle.MOTORCYCLE,
+        Regex("""\bm[o0]t[o0]r\s*cycle\b""", RegexOption.IGNORE_CASE) to Vehicle.MOTORCYCLE,
+        Regex("""\bm[o0]t[o0]r\s*bike\b""", RegexOption.IGNORE_CASE) to Vehicle.MOTORCYCLE,
         Regex("""\bsuv\b""", RegexOption.IGNORE_CASE) to Vehicle.SUV,
-        Regex("""\borv\b""", RegexOption.IGNORE_CASE) to Vehicle.ORV,
+        Regex("""\b[o0]rv\b""", RegexOption.IGNORE_CASE) to Vehicle.ORV,
         Regex("""\batv\b""", RegexOption.IGNORE_CASE) to Vehicle.ATV,
         Regex("""\bcar\b""", RegexOption.IGNORE_CASE) to Vehicle.CAR
     )
@@ -82,11 +102,41 @@ object ChametScreenshotParser {
         val w = imageWidth.toFloat()
         val h = imageHeight.toFloat()
         val warnings = mutableListOf<String>()
+        val rawText = lines.joinToString("\n") { it.text }
+
+        // ০. রেস শেষের উইনার / আউটকাম ব্যানার শনাক্ত করা ("ATV won, Next 9 s", "YOU WIN", ইত্যাদি)
+        var detectedWinner: Vehicle? = null
+        var hasOutcomeBanner = false
+        var outcomeAnchorTopY: Int? = null
+
+        for (line in lines) {
+            val normalizedText = joinedWonRegex.replace(line.text) { "${it.groupValues[1]} ${it.groupValues[2]}" }
+            val hasWonKeyword = winnerLineRegex.containsMatchIn(normalizedText)
+            val hasOutcome = outcomeBannerRegex.containsMatchIn(normalizedText)
+            if (hasWonKeyword || hasOutcome) {
+                hasOutcomeBanner = true
+                val topInt = line.top.toInt()
+                if (outcomeAnchorTopY == null || topInt > outcomeAnchorTopY) {
+                    outcomeAnchorTopY = topInt
+                }
+            }
+            if (hasWonKeyword) {
+                val winVehicle = matchVehicle(normalizedText)
+                if (winVehicle != null) {
+                    detectedWinner = winVehicle
+                    break
+                }
+            }
+        }
 
         // ১. গাড়ির কার্ড ও নামগুলো খুঁজে Y-অবস্থান বের করা
         val vehicleNameLines = lines.mapNotNull { line ->
             val v = matchVehicle(line.text)
-            if (v != null && line.centerY > h * 0.40f) line to v else null
+            if (v != null && line.centerY > h * 0.40f && !winnerLineRegex.containsMatchIn(line.text)) {
+                line to v
+            } else {
+                null
+            }
         }
 
         // ট্র্যাক ব্যানার সাধারণত গাড়ির নামের উপরে থাকে
@@ -100,7 +150,7 @@ object ChametScreenshotParser {
         var foundSlot: TrackSlot? = null
         val trackCandidates = lines
             .filter { it.centerY < (vehicleNameLines.minOfOrNull { v -> v.first.centerY } ?: (h * 0.72f)) }
-            .sortedByDescending { it.centerY } // গাড়ির কার্ডের কাছের ব্যানারকে অগ্রাধিকার
+            .sortedByDescending { it.centerY }
 
         for (line in trackCandidates) {
             val matchedTrack = matchTrack(line.text)
@@ -119,10 +169,11 @@ object ChametScreenshotParser {
         }
 
         // ৩. ৩টি অনুভূমিক কলামে (বাম/মাঝ/ডান) কার্ডের তথ্য আলাদা করা
-        val cardMinY = (cardAreaTopLimit).coerceAtLeast(h * 0.30f)
+        val cardMinY = cardAreaTopLimit.coerceAtLeast(h * 0.30f)
         val columnBuckets = Array(3) { mutableListOf<OcrTextLine>() }
         for (line in lines) {
             if (line.centerY < cardMinY) continue
+            if (winnerLineRegex.containsMatchIn(line.text)) continue
             val col = when {
                 line.centerX < w * 0.365f -> 0
                 line.centerX <= w * 0.635f -> 1
@@ -135,7 +186,7 @@ object ChametScreenshotParser {
             parseColumnCard(idx, columnBuckets[idx])
         }
 
-        // যদি কোনো কলামে গাড়ির নাম OCR না পায়, তবে তার baseOdds থেকে অনুমান করার চেষ্টা
+        // ৪. যদি কোনো কলামে গাড়ির নাম OCR না পায়, তবে তার baseOdds থেকে অনুমান করার চেষ্টা
         val resolvedCards = resolveMissingVehiclesFromBaseOdds(parsedCards)
 
         val missingCars = resolvedCards.count { it.vehicle == null }
@@ -151,6 +202,10 @@ object ChametScreenshotParser {
             knownTrack = foundTrack,
             knownSlot = foundSlot,
             cards = resolvedCards,
+            detectedWinner = detectedWinner,
+            hasOutcomeBanner = hasOutcomeBanner,
+            outcomeAnchorTopY = outcomeAnchorTopY,
+            rawText = rawText,
             warnings = warnings
         )
     }
@@ -172,7 +227,6 @@ object ChametScreenshotParser {
                 if (m != null) {
                     val leftStr = m.groupValues[1]
                     val rightNum = m.groupValues[2].toDoubleOrNull()
-                    // Chamet Race-এ baseOdds ১.৮..৬.০ রেঞ্জে থাকে; পুলের বড় সংখ্যা বাদ দিতে <= 10 চেক
                     if (rightNum != null && rightNum in 1.5..10.0) {
                         baseOdds = rightNum
                         liveOdds = if (leftStr == "-") null else leftStr.toDoubleOrNull()?.takeIf { it > 0.0 }
@@ -224,15 +278,16 @@ object ChametScreenshotParser {
         val norm = raw.lowercase(Locale.US)
             .replace("0", "o")
             .replace("1", "i")
+            .replace("5", "s")
             .replace(Regex("""[^a-z\s]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
 
         return when {
-            norm.contains("expressway") || norm.contains("express way") -> TrackType.EXPRESSWAY
-            norm.contains("highway") || norm.contains("high way") -> TrackType.HIGHWAY
+            norm.contains("expressway") || norm.contains("express way") || norm.contains("exprcss") -> TrackType.EXPRESSWAY
+            norm.contains("highway") || norm.contains("high way") || norm.contains("hiway") -> TrackType.HIGHWAY
             norm.contains("pothole") || norm.contains("pot hole") -> TrackType.POTHOLES
-            norm.contains("desert") -> TrackType.DESERT
+            norm.contains("desert") || norm.contains("dessert") -> TrackType.DESERT
             norm.contains("bumpy") -> TrackType.BUMPY
             norm.contains("dirt") -> TrackType.DIRT
             else -> null
@@ -241,7 +296,7 @@ object ChametScreenshotParser {
 
     internal fun matchVehicle(raw: String): Vehicle? {
         val cleaned = raw
-            .replace(Regex("""[^A-Za-z\s]"""), " ")
+            .replace(Regex("""[^A-Za-z0-9\s]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleaned.isEmpty()) return null

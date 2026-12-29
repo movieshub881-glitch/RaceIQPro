@@ -8,8 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.content.IntentCompat
-import com.raceiq.pro.data.EnginePreferencesRepository
-import com.raceiq.pro.ocr.AndroidScreenshotReader
+import com.raceiq.pro.service.LiveOverlayBus
 import com.raceiq.pro.ui.RaceIQApp
 import com.raceiq.pro.ui.RaceIQTheme
 import com.raceiq.pro.ui.RaceIQViewModel
@@ -17,9 +16,12 @@ import com.raceiq.pro.ui.RaceIQViewModel
 class MainActivity : ComponentActivity() {
 
     private val viewModel: RaceIQViewModel by viewModels {
+        val app = application as RaceIQApplication
         RaceIQViewModel.Factory(
-            storage = EnginePreferencesRepository(applicationContext),
-            screenshotAnalyzer = AndroidScreenshotReader(applicationContext)
+            storage = app.repository,
+            engine = app.engine,
+            screenshotAnalyzer = app.screenshotReader,
+            liveOverlayFlow = LiveOverlayBus.state
         )
     }
 

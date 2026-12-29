@@ -1,5 +1,14 @@
 package com.raceiq.pro.ui
 
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,15 +39,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AutoGraph
+import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,11 +79,14 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,11 +95,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.raceiq.pro.engine.CarPrediction
 import com.raceiq.pro.engine.PredictionInputMode
@@ -96,6 +116,8 @@ import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.engine.VerdictType
+import com.raceiq.pro.service.LiveOverlayState
+import com.raceiq.pro.service.OverlayCaptureService
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -197,6 +219,10 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item {
+            LiveAutoLoggerCard(overlay = state.liveOverlay)
+        }
+
         item {
             ScreenshotReaderCard(
                 isAnalyzing = state.isAnalyzingScreenshot,
@@ -450,6 +476,315 @@ private fun ScreenshotReaderCard(
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LiveAutoLoggerCard(overlay: LiveOverlayState) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var canDrawOverlays by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var hasNotificationPerm by remember { mutableStateOf(hasPostNotificationPermission(context)) }
+    var autoCapturePreferred by remember { mutableStateOf(overlay.isAutoCaptureEnabled) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canDrawOverlays = Settings.canDrawOverlays(context)
+                hasNotificationPerm = hasPostNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            OverlayCaptureService.startWithProjection(
+                context = context,
+                resultCode = result.resultCode,
+                resultData = data,
+                autoCapture = autoCapturePreferred
+            )
+        } else if (Settings.canDrawOverlays(context)) {
+            OverlayCaptureService.startOverlayOnly(context)
+        }
+    }
+
+    fun launchProjectionConsent() {
+        val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+        if (mgr != null) {
+            projectionLauncher.launch(mgr.createScreenCaptureIntent())
+        } else {
+            OverlayCaptureService.startOverlayOnly(context)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPerm = granted || hasPostNotificationPermission(context)
+        launchProjectionConsent()
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        canDrawOverlays = Settings.canDrawOverlays(context)
+        if (canDrawOverlays) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPostNotificationPermission(context)) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                launchProjectionConsent()
+            }
+        }
+    }
+
+    fun startOverlayWithPermissions() {
+        if (!Settings.canDrawOverlays(context)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            overlayPermissionLauncher.launch(intent)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPostNotificationPermission(context)) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        launchProjectionConsent()
+    }
+
+    val badgeColor = when {
+        overlay.isOverlayRunning && overlay.hasProjection -> RaceIQColors.HighConfidence
+        overlay.isOverlayRunning -> RaceIQColors.UpsetAlert
+        else -> RaceIQColors.TextMuted
+    }
+    val badgeText = when {
+        overlay.isOverlayRunning && overlay.hasProjection -> "LIVE ক্যাপচার"
+        overlay.isOverlayRunning -> "HUD চালু"
+        else -> "বন্ধ"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = RaceIQColors.SurfaceCard),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (overlay.isOverlayRunning) RaceIQColors.HighConfidence.copy(alpha = 0.65f) else RaceIQColors.PrimaryCyan.copy(alpha = 0.45f)
+        ),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Layers,
+                        contentDescription = null,
+                        tint = if (overlay.isOverlayRunning) RaceIQColors.HighConfidence else RaceIQColors.PrimaryCyan,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "লাইভ ভাসমান অটো-লগার (Overlay)",
+                            color = RaceIQColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            text = "Chamet গেমের উপর থেকেই অটো-ফিল, প্রেডিক্ট ও অটো-সেভ",
+                            color = RaceIQColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = badgeColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = badgeColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (!canDrawOverlays || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPerm)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (!canDrawOverlays) {
+                        Surface(
+                            color = RaceIQColors.UpsetAlert.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "অন্য অ্যাপের উপর ডিসপ্লে অনুমতি প্রয়োজন",
+                                color = RaceIQColors.UpsetAlert,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPerm) {
+                        Surface(
+                            color = RaceIQColors.UpsetAlert.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "নোটিফিকেশন অনুমতি প্রয়োজন",
+                                color = RaceIQColors.UpsetAlert,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                color = RaceIQColors.SurfaceElevated,
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = overlay.statusMessage,
+                        color = RaceIQColors.TextPrimary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (overlay.roundsTrained > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        val accTxt = overlay.accuracyPct?.let { " • $it%" }.orEmpty()
+                        Text(
+                            text = "${overlay.roundsTrained}R$accTxt",
+                            color = RaceIQColors.PrimaryCyan,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "অটো ৩-সেকেন্ড লাইভ স্ক্যান",
+                    color = RaceIQColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Switch(
+                    checked = autoCapturePreferred,
+                    onCheckedChange = { enabled ->
+                        autoCapturePreferred = enabled
+                        if (overlay.isOverlayRunning) {
+                            OverlayCaptureService.setAutoCapture(context, enabled)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = RaceIQColors.BgDark,
+                        checkedTrackColor = RaceIQColors.PrimaryCyan
+                    )
+                )
+            }
+
+            if (!overlay.isOverlayRunning) {
+                Button(
+                    onClick = { startOverlayWithPermissions() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RaceIQColors.PrimaryCyan,
+                        contentColor = RaceIQColors.BgDark
+                    )
+                ) {
+                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ফ্লোটিং HUD ও লাইভ ক্যাপচার চালু করুন", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            if (overlay.hasProjection) {
+                                OverlayCaptureService.requestCaptureNow(context)
+                            } else {
+                                launchProjectionConsent()
+                            }
+                        },
+                        enabled = !overlay.isScanning,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                !overlay.hasProjection -> "ক্যাপচার দিন"
+                                overlay.isScanning -> "স্ক্যান হচ্ছে..."
+                                else -> "এখনই স্ক্যান"
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { OverlayCaptureService.stopService(context) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, RaceIQColors.UpsetAlert.copy(alpha = 0.6f))
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = null, tint = RaceIQColors.UpsetAlert, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("বন্ধ", color = RaceIQColors.UpsetAlert, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun hasPostNotificationPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS
+    ) == PackageManager.PERMISSION_GRANTED
 }
 
 @OptIn(ExperimentalLayoutApi::class)

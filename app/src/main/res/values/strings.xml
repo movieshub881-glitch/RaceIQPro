@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">RaceIQ Pro</string>
+    <string name="projection_permission_denied">স্ক্রিন ক্যাপচার পারমিশন দেওয়া হয়নি</string>
 </resources>

@@ -1,0 +1,631 @@
+package com.raceiq.pro.service
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import com.raceiq.pro.engine.TrackSlot
+import com.raceiq.pro.engine.TrackType
+import com.raceiq.pro.engine.Vehicle
+import com.raceiq.pro.engine.VerdictType
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * প্রোগ্রাম্যাটিক ডার্ক-টেলিমেট্রি ফ্লোটিং বাবল ও এক্সপ্যান্ডেবল HUD (Theme.MaterialComponents নির্ভরতা ছাড়াই)
+ */
+@SuppressLint("UseSwitchCompatOrMaterialCode")
+internal class OverlayHudViewHolder(
+    private val context: Context,
+    private val onDragMove: (dx: Int, dy: Int) -> Unit,
+    private val onDragEnd: () -> Unit,
+    private val onCycleTrack: () -> Unit,
+    private val onCycleSlot: () -> Unit,
+    private val onCycleVehicle: (slotIndex: Int) -> Unit,
+    private val onQuickWinner: (Vehicle) -> Unit,
+    private val onScanNow: () -> Unit,
+    private val onToggleAutoCapture: (Boolean) -> Unit,
+    private val onOpenApp: () -> Unit,
+    private val onStopOverlay: () -> Unit
+) {
+    val rootView: FrameLayout = FrameLayout(context)
+
+    private val bubbleContainer: LinearLayout
+    private val bubblePickText: TextView
+    private val bubbleSubText: TextView
+
+    private val hudContainer: LinearLayout
+    private val headerBar: LinearLayout
+    private val statusText: TextView
+    private val accuracyBadge: TextView
+
+    private val chipTrack: TextView
+    private val chipSlot: TextView
+    private val chipCarViews = mutableListOf<TextView>()
+
+    private val verdictBanner: LinearLayout
+    private val verdictTitle: TextView
+    private val verdictReason: TextView
+    private val valueBetText: TextView
+
+    private data class CarRowViews(
+        val container: LinearLayout,
+        val titleText: TextView,
+        val oddsText: TextView,
+        val winPctText: TextView,
+        val progressBar: ProgressBar,
+        val winButton: TextView
+    )
+
+    private val carRows = mutableListOf<CarRowViews>()
+    private val scanButton: TextView
+    private val autoSwitch: Switch
+    private val openAppButton: TextView
+
+    private var isExpanded: Boolean = true
+    private var suppressSwitchCallback: Boolean = false
+
+    init {
+        // ১. মিনিমাইজড ফ্লোটিং বাবল
+        bubbleContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val size = dp(56)
+            layoutParams = FrameLayout.LayoutParams(size, size)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(COLOR_BG_DARK)
+                setStroke(dp(2), COLOR_CYAN)
+            }
+            elevation = dp(8).toFloat()
+            padding(dp(4))
+        }
+        bubblePickText = TextView(context).apply {
+            text = "IQ"
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }
+        bubbleSubText = TextView(context).apply {
+            text = "LIVE"
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            gravity = Gravity.CENTER
+            maxLines = 1
+        }
+        bubbleContainer.addView(bubblePickText)
+        bubbleContainer.addView(bubbleSubText)
+        attachDragTouchListener(bubbleContainer) { toggleExpanded(true) }
+
+        // ২. এক্সপ্যান্ডেবল HUD কার্ড
+        hudContainer = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val maxHudWidth = minOf(dp(304), context.resources.displayMetrics.widthPixels - dp(24))
+            layoutParams = FrameLayout.LayoutParams(maxHudWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            background = roundedDrawable(COLOR_BG_DARK, dp(16), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_CYAN)
+            elevation = dp(10).toFloat()
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+        }
+
+        // হেডার (ড্র্যাগ হ্যান্ডেল + অ্যাকিউরেসি + মিনিমাইজ/ক্লোজ)
+        headerBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(2), dp(2), dp(2), dp(6))
+        }
+        val titleText = TextView(context).apply {
+            text = "RaceIQ Live"
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        accuracyBadge = TextView(context).apply {
+            text = "0R"
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = roundedDrawable(COLOR_SURFACE, dp(8), strokeWidthPx = dp(1), strokeColor = 0xFF263653.toInt())
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+        }
+        val minimizeBtn = createHeaderIconButton("—") { toggleExpanded(false) }
+        val closeBtn = createHeaderIconButton("✕", COLOR_RED) { onStopOverlay() }
+        headerBar.addView(titleText)
+        headerBar.addView(accuracyBadge)
+        headerBar.addView(space(dp(6)))
+        headerBar.addView(minimizeBtn)
+        headerBar.addView(space(dp(4)))
+        headerBar.addView(closeBtn)
+        attachDragTouchListener(headerBar, null)
+        hudContainer.addView(headerBar)
+
+        // স্ট্যাটাস টেক্সট
+        statusText = TextView(context).apply {
+            text = "স্ক্যান অপেক্ষায়..."
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(2), 0, dp(2), dp(6))
+        }
+        hudContainer.addView(statusText)
+
+        // ম্যানুয়াল চিপ রো ১: Track + Slot
+        val trackRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        chipTrack = createChip("TRK: ?", weight = 1.2f) { onCycleTrack() }
+        chipSlot = createChip("SLOT: মাঝ", weight = 0.8f) { onCycleSlot() }
+        trackRow.addView(chipTrack)
+        trackRow.addView(space(dp(6)))
+        trackRow.addView(chipSlot)
+        hudContainer.addView(trackRow)
+        hudContainer.addView(spaceVertical(dp(5)))
+
+        // ম্যানুয়াল চিপ রো ২: C1 | C2 | C3
+        val carsChipRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        for (i in 0..2) {
+            val chip = createChip("C${i + 1}: ?", weight = 1f) { onCycleVehicle(i) }
+            chipCarViews += chip
+            carsChipRow.addView(chip)
+            if (i < 2) carsChipRow.addView(space(dp(5)))
+        }
+        hudContainer.addView(carsChipRow)
+        hudContainer.addView(spaceVertical(dp(7)))
+
+        // স্ক্রলযোগ্য ভার্ডিক্ট + র‍্যাংকড কার সেকশন
+        val bodyScroll = ScrollView(context).apply {
+            val maxBodyH = minOf(dp(250), (context.resources.displayMetrics.heightPixels * 0.36f).toInt())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            post {
+                if (measuredHeight > maxBodyH) {
+                    layoutParams = layoutParams.apply { height = maxBodyH }
+                }
+            }
+        }
+        val bodyContent = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+
+        // ভার্ডিক্ট ব্যানার
+        verdictBanner = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(COLOR_SURFACE, dp(10), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_MUTED)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        verdictTitle = TextView(context).apply {
+            text = "গেম ওপেন করে স্ক্যান দিন"
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        verdictReason = TextView(context).apply {
+            text = "ট্র্যাক ও ৩ গাড়ি দেখা গেলেই লাইভ প্রেডিকশন দেখাবে"
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        valueBetText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(COLOR_AMBER)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        verdictBanner.addView(verdictTitle)
+        verdictBanner.addView(verdictReason)
+        verdictBanner.addView(valueBetText)
+        bodyContent.addView(verdictBanner)
+        bodyContent.addView(spaceVertical(dp(6)))
+
+        // ৩ গাড়ির র‍্যাংক + ১-ট্যাপ WIN বাটন
+        for (i in 0..2) {
+            val row = createCarRow()
+            carRows += row
+            bodyContent.addView(row.container)
+            if (i < 2) bodyContent.addView(spaceVertical(dp(5)))
+        }
+        bodyScroll.addView(bodyContent)
+        hudContainer.addView(bodyScroll)
+        hudContainer.addView(spaceVertical(dp(8)))
+
+        // ফুটার কন্ট্রোল (Scan, Auto 3s, App)
+        val footerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        scanButton = TextView(context).apply {
+            text = "স্ক্যান"
+            setTextColor(Color.BLACK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedDrawable(COLOR_CYAN, dp(9))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { onScanNow() }
+        }
+        val autoWrap = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedDrawable(COLOR_SURFACE, dp(9))
+            setPadding(dp(7), dp(3), dp(5), dp(3))
+        }
+        val autoLabel = TextView(context).apply {
+            text = "অটো"
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        }
+        autoSwitch = Switch(context).apply {
+            isChecked = true
+            setOnCheckedChangeListener { _, isChecked ->
+                if (!suppressSwitchCallback) {
+                    onToggleAutoCapture(isChecked)
+                }
+            }
+        }
+        autoWrap.addView(autoLabel)
+        autoWrap.addView(autoSwitch)
+
+        openAppButton = TextView(context).apply {
+            text = "অ্যাপ"
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedDrawable(COLOR_SURFACE, dp(9), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_MUTED)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setOnClickListener { onOpenApp() }
+        }
+
+        footerRow.addView(scanButton)
+        footerRow.addView(space(dp(6)))
+        footerRow.addView(autoWrap)
+        footerRow.addView(space(dp(6)))
+        footerRow.addView(openAppButton)
+        hudContainer.addView(footerRow)
+
+        rootView.addView(bubbleContainer)
+        rootView.addView(hudContainer)
+        toggleExpanded(true)
+    }
+
+    fun toggleExpanded(expanded: Boolean) {
+        isExpanded = expanded
+        bubbleContainer.visibility = if (expanded) View.GONE else View.VISIBLE
+        hudContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+    }
+
+    fun isHudExpanded(): Boolean = isExpanded
+
+    fun render(state: LiveOverlayState) {
+        val topPick = state.prediction?.primaryPick ?: state.prediction?.mathLeader
+        bubblePickText.text = topPick?.let { shortVehicleName(it) } ?: "IQ"
+        bubbleSubText.text = when {
+            state.detectedWinner != null -> "WIN"
+            state.isScanning -> "SCAN"
+            state.hasProjection && state.isAutoCaptureEnabled -> "AUTO"
+            state.hasProjection -> "LIVE"
+            else -> "OFF"
+        }
+
+        val accStr = state.accuracyPct?.let { "$it% (${state.roundsTrained}R)" } ?: "${state.roundsTrained}R"
+        accuracyBadge.text = accStr
+        statusText.text = state.statusMessage
+
+        chipTrack.text = "TRK: ${state.knownTrack?.label ?: "?"}"
+        val slotShort = when (state.knownSlot) {
+            TrackSlot.LEFT -> "বাম"
+            TrackSlot.MIDDLE -> "মাঝ"
+            TrackSlot.RIGHT -> "ডান"
+            null -> "মাঝ"
+        }
+        chipSlot.text = "স্লট: $slotShort"
+
+        for (i in 0..2) {
+            val car = state.cards.getOrNull(i)?.vehicle
+            chipCarViews[i].text = "C${i + 1}: ${car?.let { shortVehicleName(it) } ?: "?"}"
+        }
+
+        val pred = state.prediction
+        if (pred == null) {
+            verdictBanner.background = roundedDrawable(COLOR_SURFACE, dp(10), dp(1), COLOR_BORDER_MUTED)
+            verdictTitle.text = if (state.hasProjection) "গেম স্ক্রিন স্ক্যান হচ্ছে..." else "ক্যাপচার অনুমতি দিন"
+            verdictTitle.setTextColor(COLOR_TEXT_PRIMARY)
+            verdictReason.text = state.statusMessage
+            valueBetText.visibility = View.GONE
+        } else {
+            val (bg, stroke, titleColor, badge) = when (pred.verdict) {
+                VerdictType.HIGH_CONFIDENCE -> Quad(0xFF0B2E26.toInt(), COLOR_GREEN, COLOR_GREEN, "HIGH")
+                VerdictType.UPSET_ALERT -> Quad(0xFF2D210B.toInt(), COLOR_AMBER, COLOR_AMBER, "UPSET")
+                VerdictType.SKIP -> Quad(COLOR_SURFACE, COLOR_BORDER_MUTED, COLOR_TEXT_SECONDARY, "SKIP")
+            }
+            verdictBanner.background = roundedDrawable(bg, dp(10), dp(1), stroke)
+            val headlinePick = pred.primaryPick?.label ?: "${pred.mathLeader.label} (Skip)"
+            verdictTitle.text = "$badge • $headlinePick (${String.format(Locale.US, "%.1f", pred.confidenceMarginPct)}%)"
+            verdictTitle.setTextColor(titleColor)
+            verdictReason.text = pred.reason
+
+            if (pred.valueBetVehicle != null && pred.valueBetEv != null) {
+                valueBetText.visibility = View.VISIBLE
+                valueBetText.text = "ভ্যালু: ${pred.valueBetVehicle.label} (EV ${String.format(Locale.US, "%.2f", pred.valueBetEv)}x)"
+            } else {
+                valueBetText.visibility = View.GONE
+            }
+        }
+
+        val ranked = pred?.rankedCars.orEmpty()
+        for (i in 0..2) {
+            val row = carRows[i]
+            val carPred = ranked.getOrNull(i)
+            val fallbackCard = state.cards.getOrNull(i)
+            val vehicle = carPred?.vehicle ?: fallbackCard?.vehicle
+
+            if (vehicle == null) {
+                row.container.visibility = View.GONE
+                continue
+            }
+            row.container.visibility = View.VISIBLE
+            val isWinner = state.detectedWinner == vehicle
+            val isTopPick = pred?.primaryPick == vehicle
+            row.container.background = when {
+                isWinner -> roundedDrawable(0xFF0D3327.toInt(), dp(8), dp(1), COLOR_GREEN)
+                isTopPick -> roundedDrawable(0xFF0F263B.toInt(), dp(8), dp(1), COLOR_CYAN)
+                else -> roundedDrawable(COLOR_SURFACE, dp(8))
+            }
+
+            row.titleText.text = if (isWinner) "★ ${vehicle.label}" else "${i + 1}. ${vehicle.label}"
+            val oddsValue = carPred?.odds ?: fallbackCard?.liveOdds
+            row.oddsText.text = oddsValue?.let { "${String.format(Locale.US, "%.1f", it)}x" } ?: "-"
+            val pct = carPred?.winProbabilityPct ?: 0.0
+            row.winPctText.text = if (carPred != null) "${String.format(Locale.US, "%.1f", pct)}%" else "--"
+            row.progressBar.progress = pct.toInt().coerceIn(0, 100)
+
+            row.winButton.text = if (isWinner) "জয়ী ✓" else "WIN"
+            row.winButton.isEnabled = !state.isOutcomeLogged
+            row.winButton.alpha = if (state.isOutcomeLogged && !isWinner) 0.45f else 1f
+            row.winButton.background = roundedDrawable(
+                color = if (isWinner) COLOR_GREEN else 0xFF1F314D.toInt(),
+                radiusPx = dp(6)
+            )
+            row.winButton.setTextColor(if (isWinner) Color.BLACK else COLOR_CYAN)
+            row.winButton.setOnClickListener {
+                if (!state.isOutcomeLogged) {
+                    onQuickWinner(vehicle)
+                }
+            }
+        }
+
+        scanButton.text = when {
+            !state.hasProjection -> "স্ক্রিন দিন"
+            state.isScanning -> "স্ক্যান..."
+            else -> "স্ক্যান"
+        }
+        scanButton.isEnabled = !state.isScanning
+
+        suppressSwitchCallback = true
+        autoSwitch.isChecked = state.isAutoCaptureEnabled
+        suppressSwitchCallback = false
+    }
+
+    private fun createCarRow(): CarRowViews {
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(COLOR_SURFACE, dp(8))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        val topLine = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        val titleText = TextView(context).apply {
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val oddsText = TextView(context).apply {
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dp(4), 0, dp(6), 0)
+        }
+        val winPctText = TextView(context).apply {
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, dp(6), 0)
+        }
+        val winBtn = TextView(context).apply {
+            text = "WIN"
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedDrawable(0xFF1F314D.toInt(), dp(6))
+            setPadding(dp(7), dp(3), dp(7), dp(3))
+        }
+        topLine.addView(titleText)
+        topLine.addView(oddsText)
+        topLine.addView(winPctText)
+        topLine.addView(winBtn)
+
+        val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply {
+                topMargin = dp(4)
+            }
+        }
+        container.addView(topLine)
+        container.addView(progress)
+        return CarRowViews(container, titleText, oddsText, winPctText, progress, winBtn)
+    }
+
+    private fun createChip(label: String, weight: Float, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            background = roundedDrawable(COLOR_SURFACE, dp(8), strokeWidthPx = dp(1), strokeColor = 0xFF283A5A.toInt())
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createHeaderIconButton(label: String, color: Int = COLOR_TEXT_PRIMARY, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedDrawable(COLOR_SURFACE, dp(8))
+            setPadding(dp(9), dp(3), dp(9), dp(3))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragTouchListener(view: View, onClick: (() -> Unit)?) {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        var startRawX = 0f
+        var startRawY = 0f
+        var lastRawX = 0f
+        var lastRawY = 0f
+        var moved = false
+
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = event.rawX
+                    startRawY = event.rawY
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - lastRawX).toInt()
+                    val dy = (event.rawY - lastRawY).toInt()
+                    if (!moved && (abs(event.rawX - startRawX) > touchSlop || abs(event.rawY - startRawY) > touchSlop)) {
+                        moved = true
+                    }
+                    if (moved && (dx != 0 || dy != 0)) {
+                        onDragMove(dx, dy)
+                    }
+                    lastRawX = event.rawX
+                    lastRawY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        onClick?.invoke()
+                    } else {
+                        onDragEnd()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (moved) onDragEnd()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun shortVehicleName(vehicle: Vehicle): String = when (vehicle) {
+        Vehicle.SUPERCAR -> "Super"
+        Vehicle.SPORTS_CAR -> "Sports"
+        Vehicle.CAR -> "Car"
+        Vehicle.SUV -> "SUV"
+        Vehicle.ORV -> "ORV"
+        Vehicle.STOCK_CAR -> "Stock"
+        Vehicle.MONSTER_TRUCK -> "Monster"
+        Vehicle.MOTORCYCLE -> "Moto"
+        Vehicle.ATV -> "ATV"
+    }
+
+    private fun roundedDrawable(
+        color: Int,
+        radiusPx: Int,
+        strokeWidthPx: Int = 0,
+        strokeColor: Int = Color.TRANSPARENT
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx.toFloat()
+            setColor(color)
+            if (strokeWidthPx > 0) {
+                setStroke(strokeWidthPx, strokeColor)
+            }
+        }
+    }
+
+    private fun View.padding(px: Int) = setPadding(px, px, px, px)
+
+    private fun space(widthPx: Int): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(widthPx, 1)
+    }
+
+    private fun spaceVertical(heightPx: Int): View = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(1, heightPx)
+    }
+
+    private fun dp(value: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            context.resources.displayMetrics
+        ).toInt().coerceAtLeast(1)
+    }
+
+    private data class Quad(val bg: Int, val stroke: Int, val text: Int, val tag: String)
+
+    companion object {
+        private const val COLOR_BG_DARK = 0xEE0B1220.toInt()
+        private const val COLOR_SURFACE = 0xFF131E33.toInt()
+        private const val COLOR_CYAN = 0xFF22D3EE.toInt()
+        private const val COLOR_GREEN = 0xFF10B981.toInt()
+        private const val COLOR_AMBER = 0xFFF59E0B.toInt()
+        private const val COLOR_RED = 0xFFEF4444.toInt()
+        private const val COLOR_TEXT_PRIMARY = 0xFFF1F5F9.toInt()
+        private const val COLOR_TEXT_SECONDARY = 0xFF94A3B8.toInt()
+        private const val COLOR_BORDER_CYAN = 0x7722D3EE
+        private const val COLOR_BORDER_MUTED = 0xFF253552.toInt()
+    }
+}

@@ -91,4 +91,46 @@ class ChametScreenshotParserTest {
         assertEquals(1.0, parsed.cards[2].liveOdds!!, 1e-6)
         assertEquals(Vehicle.CAR, parsed.cards[2].vehicle)
     }
+
+    @Test
+    fun extractsWinnerFromStandardWonAndJoinedWonBanners() {
+        val lines = listOf(
+            OcrTextLine("ATV won, Next 9 s", centerX = 360f, centerY = 540f, left = 180f, top = 510f, right = 540f, bottom = 570f),
+            OcrTextLine("Desert >", centerX = 360f, centerY = 920f),
+            OcrTextLine("ATV", centerX = 140f, centerY = 1265f),
+            OcrTextLine("Motorcycle", centerX = 360f, centerY = 1265f),
+            OcrTextLine("Stock Car", centerX = 580f, centerY = 1265f)
+        )
+
+        val parsed = ChametScreenshotParser.parse(720, 1600, lines)
+        assertTrue(parsed.hasOutcomeBanner)
+        assertEquals(Vehicle.ATV, parsed.detectedWinner)
+
+        val joinedParsed = ChametScreenshotParser.parse(
+            720,
+            1600,
+            listOf(
+                OcrTextLine("SUVwon, Next 8s", centerX = 360f, centerY = 540f, left = 200f, top = 520f, right = 520f, bottom = 560f),
+                OcrTextLine("Dirt", centerX = 360f, centerY = 920f)
+            )
+        )
+        assertTrue(joinedParsed.hasOutcomeBanner)
+        assertEquals(Vehicle.SUV, joinedParsed.detectedWinner)
+    }
+
+    @Test
+    fun detectsYouWinOutcomeBannerAndCapturesAnchorTopYForVisualPodium() {
+        val lines = listOf(
+            OcrTextLine("YOU WIN", centerX = 360f, centerY = 480f, left = 220f, top = 445f, right = 500f, bottom = 515f),
+            OcrTextLine("Highway", centerX = 140f, centerY = 920f),
+            OcrTextLine("Supercar", centerX = 140f, centerY = 1265f),
+            OcrTextLine("Car", centerX = 360f, centerY = 1265f),
+            OcrTextLine("ORV", centerX = 580f, centerY = 1265f)
+        )
+
+        val parsed = ChametScreenshotParser.parse(720, 1600, lines)
+        assertTrue(parsed.hasOutcomeBanner)
+        assertEquals(445, parsed.outcomeAnchorTopY)
+        assertEquals(null, parsed.detectedWinner)
+    }
 }

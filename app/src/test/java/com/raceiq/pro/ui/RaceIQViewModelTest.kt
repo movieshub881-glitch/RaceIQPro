@@ -169,4 +169,58 @@ class RaceIQViewModelTest {
         assertNotNull(state.prediction)
         assertEquals(Vehicle.STOCK_CAR, state.prediction?.primaryPick)
     }
+
+    @Test
+    fun liveOverlayStateFlowSyncsSlotsPredictionAndOutcomeToUi() = runTest(testDispatcher) {
+        val liveFlow = MutableStateFlow(com.raceiq.pro.service.LiveOverlayState())
+        val vm = RaceIQViewModel(
+            storage = FakeStorage(),
+            engine = RaceIQEngine(Random(21)),
+            liveOverlayFlow = liveFlow,
+            computeDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        val mockResult = RaceIQEngine(Random(21)).predictChamet3Slot(
+            entries = listOf(
+                com.raceiq.pro.engine.RaceEntry(Vehicle.MONSTER_TRUCK, 1.5, 42.0),
+                com.raceiq.pro.engine.RaceEntry(Vehicle.ATV, 4.2, 14.0),
+                com.raceiq.pro.engine.RaceEntry(Vehicle.CAR, 8.9, 5.0)
+            ),
+            knownTrack = TrackType.POTHOLES
+        )
+
+        liveFlow.value = com.raceiq.pro.service.LiveOverlayState(
+            isOverlayRunning = true,
+            hasProjection = true,
+            statusMessage = "অটো সেভ (সঠিক পিক!): Monster Truck জিতেছে",
+            knownTrack = TrackType.POTHOLES,
+            knownSlot = TrackSlot.RIGHT,
+            cards = listOf(
+                ParsedVehicleCard(0, Vehicle.MONSTER_TRUCK, 1.5, 2.6, 42.0),
+                ParsedVehicleCard(1, Vehicle.ATV, 4.2, 3.5, 14.0),
+                ParsedVehicleCard(2, Vehicle.CAR, 8.9, 2.7, 5.0)
+            ),
+            detectedWinner = Vehicle.MONSTER_TRUCK,
+            prediction = mockResult,
+            roundsTrained = 1,
+            correctPredictions = 1,
+            accuracyPct = 100,
+            isOutcomeLogged = true,
+            lastLoggedMessage = "অটো সেভ: Monster Truck জিতেছে",
+            syncSequence = 1L
+        )
+        advanceUntilIdle()
+
+        val synced = vm.uiState.value
+        assertTrue(synced.liveOverlay.isOverlayRunning)
+        assertEquals(TrackType.POTHOLES, synced.chametKnownTrack)
+        assertEquals(TrackSlot.RIGHT, synced.chametKnownSlot)
+        assertEquals(Vehicle.MONSTER_TRUCK, synced.slots[0].vehicle)
+        assertEquals("1.5", synced.slots[0].oddsText)
+        assertEquals("42.00", synced.slots[0].poolText)
+        assertEquals(mockResult, synced.prediction)
+        assertTrue(synced.outcomeSavedForCurrentPrediction)
+        assertEquals("অটো সেভ: Monster Truck জিতেছে", synced.outcomeRecordedMessage)
+    }
 }
