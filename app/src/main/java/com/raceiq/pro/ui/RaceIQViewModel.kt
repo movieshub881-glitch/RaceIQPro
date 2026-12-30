@@ -19,9 +19,19 @@ import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.UpcomingRoadPrediction
 import com.raceiq.pro.engine.Vehicle
+import com.raceiq.pro.llm.AiModelCatalog
+import com.raceiq.pro.llm.AiModelSpec
+import com.raceiq.pro.llm.InstalledCustomModel
+import com.raceiq.pro.llm.LocalModelManager
+import com.raceiq.pro.llm.ModelInstallState
+import com.raceiq.pro.llm.OnDeviceLlmJudgeRunner
+import com.raceiq.pro.llm.OnDeviceLlmState
+import com.raceiq.pro.llm.RemoteJudgeConfig
+import com.raceiq.pro.llm.RemoteLlmJudgeClient
 import com.raceiq.pro.ocr.ParsedScreenshotResult
 import com.raceiq.pro.ocr.ParsedVehicleCard
 import com.raceiq.pro.ocr.ScreenshotAnalyzer
+import com.raceiq.pro.service.LiveOverlayBus
 import com.raceiq.pro.service.LiveOverlayState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +80,15 @@ data class RaceIQUiState(
     val ongoingRoadSegments: List<AnalyzedRoadSegment> = emptyList(),
     val upcomingRoadPrediction: UpcomingRoadPrediction? = null,
     val discoveredTechniques: List<com.raceiq.pro.engine.DiscoveredTechnique> = emptyList(),
-    val liveOverlay: LiveOverlayState = LiveOverlayState()
+    val liveOverlay: LiveOverlayState = LiveOverlayState(),
+    val modelCatalog: List<AiModelSpec> = AiModelCatalog.builtInSpecs,
+    val modelInstallStates: Map<String, ModelInstallState> = emptyMap(),
+    val customModels: List<InstalledCustomModel> = emptyList(),
+    val selectedModelPath: String? = null,
+    val onDeviceLlmState: OnDeviceLlmState = OnDeviceLlmState(),
+    val remoteJudgeConfig: RemoteJudgeConfig = RemoteJudgeConfig(),
+    val isRunningLlmJudge: Boolean = false,
+    val llmJudgeMessage: String? = null
 ) {
     val knownTotalPct: Int get() = trackPercents.values.sum().coerceIn(0, 100)
     val unknownPct: Int get() = (100 - knownTotalPct).coerceAtLeast(0)
@@ -81,7 +99,10 @@ class RaceIQViewModel(
     private val engine: RaceIQEngine = RaceIQEngine(),
     private val screenshotAnalyzer: ScreenshotAnalyzer? = null,
     private val liveOverlayFlow: StateFlow<LiveOverlayState>? = null,
-    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val modelManager: LocalModelManager? = null,
+    private val onDeviceJudge: OnDeviceLlmJudgeRunner? = null,
+    private val remoteJudgeClient: RemoteLlmJudgeClient? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(RaceIQUiState())
@@ -108,6 +129,33 @@ class RaceIQViewModel(
             viewModelScope.launch {
                 liveOverlayFlow.collect { overlay ->
                     applyLiveOverlayState(overlay)
+                }
+            }
+        }
+        if (remoteJudgeClient != null) {
+            _uiState.update { it.copy(remoteJudgeConfig = remoteJudgeClient.loadConfig()) }
+        }
+        if (modelManager != null) {
+            viewModelScope.launch {
+                modelManager.installStates.collect { map ->
+                    _uiState.update { it.copy(modelInstallStates = map) }
+                }
+            }
+            viewModelScope.launch {
+                modelManager.customModels.collect { list ->
+                    _uiState.update { it.copy(customModels = list) }
+                }
+            }
+            viewModelScope.launch {
+                modelManager.selectedModelPath.collect { path ->
+                    _uiState.update { it.copy(selectedModelPath = path) }
+                }
+            }
+        }
+        if (onDeviceJudge != null) {
+            viewModelScope.launch {
+                onDeviceJudge.state.collect { llm ->
+                    _uiState.update { it.copy(onDeviceLlmState = llm) }
                 }
             }
         }
@@ -491,6 +539,11 @@ class RaceIQViewModel(
                     outcomeRecordedMessage = null
                 )
             }
+            val shouldRunAiAudit = onDeviceJudge?.state?.value?.loadedModelPath != null ||
+                _uiState.value.remoteJudgeConfig.isConfigured
+            if (shouldRunAiAudit) {
+                runSupremeJudgeAiAudit(result)
+            }
         }
     }
 
@@ -612,6 +665,171 @@ class RaceIQViewModel(
         }
     }
 
+    fun downloadAiModel(spec: AiModelSpec) {
+        modelManager?.startDownload(spec)
+    }
+
+    fun cancelAiModelDownload(modelId: String) {
+        modelManager?.cancelDownload(modelId)
+    }
+
+    fun importCustomAiModel(uri: Uri, targetSpec: AiModelSpec? = null) {
+        val mgr = modelManager ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(llmJudgeMessage = "মডেল ফাইল ইমপোর্ট হচ্ছে...") }
+            mgr.importModelFromUri(uri, targetSpec).fold(
+                onSuccess = { imported ->
+                    _uiState.update {
+                        it.copy(
+                            selectedModelPath = imported.filePath,
+                            llmJudgeMessage = "${imported.fileName} ইমপোর্ট সম্পন্ন — এখন 'লোড' চাপুন।"
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update {
+                        it.copy(llmJudgeMessage = "ইমপোর্ট ব্যর্থ: ${e.message ?: "অবৈধ ফাইল"}")
+                    }
+                }
+            )
+        }
+    }
+
+    fun loadLocalAiModel(filePath: String, spec: AiModelSpec? = null) {
+        val runner = onDeviceJudge ?: return
+        modelManager?.selectActiveModelPath(filePath)
+        viewModelScope.launch {
+            _uiState.update { it.copy(llmJudgeMessage = "অন-ডিভাইস AI মডেল লোড হচ্ছে...") }
+            runner.loadModel(filePath, spec).fold(
+                onSuccess = {
+                    val stateNow = _uiState.value
+                    _uiState.update { it.copy(llmJudgeMessage = "${runner.state.value.loadedModelName ?: "AI মডেল"} প্রস্তুত!") }
+                    stateNow.prediction?.let { pred ->
+                        runSupremeJudgeAiAudit(pred)
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update {
+                        it.copy(llmJudgeMessage = "মডেল লোড ব্যর্থ: ${e.message ?: "ত্রুটি"}")
+                    }
+                }
+            )
+        }
+    }
+
+    fun unloadLocalAiModel() {
+        val runner = onDeviceJudge ?: return
+        viewModelScope.launch {
+            runner.unloadModel()
+            modelManager?.selectActiveModelPath(null)
+            _uiState.update { it.copy(llmJudgeMessage = "লোকাল AI মডেল আনলোড করা হয়েছে।") }
+        }
+    }
+
+    fun deleteLocalAiModel(filePath: String) {
+        val runner = onDeviceJudge
+        val mgr = modelManager ?: return
+        viewModelScope.launch {
+            if (runner?.state?.value?.loadedModelPath == filePath) {
+                runner.unloadModel()
+            }
+            mgr.deleteModelByPath(filePath)
+            _uiState.update { it.copy(llmJudgeMessage = "মডেল ফাইল মুছে ফেলা হয়েছে।") }
+        }
+    }
+
+    fun updateRemoteJudgeConfig(config: RemoteJudgeConfig) {
+        remoteJudgeClient?.saveConfig(config)
+        val badge = onDeviceJudge?.state?.value?.loadedModelName
+            ?: config.takeIf { it.isConfigured }?.modelName
+        LiveOverlayBus.update { it.copy(activeAiJudgeLabel = badge) }
+        _uiState.update {
+            it.copy(
+                remoteJudgeConfig = config,
+                llmJudgeMessage = if (config.isConfigured) {
+                    "রিমোট AI জাজ (${config.modelName}) সেভ হয়েছে!"
+                } else {
+                    "রিমোট AI জাজ বন্ধ রয়েছে"
+                }
+            )
+        }
+    }
+
+    fun runSupremeJudgeAiAudit(targetPrediction: PredictionResult? = null) {
+        val state = _uiState.value
+        val activePred = targetPrediction ?: state.prediction ?: return
+        val localLoaded = onDeviceJudge?.state?.value?.loadedModelPath != null
+        val remoteCfg = state.remoteJudgeConfig
+        if (!localLoaded && !remoteCfg.isConfigured) {
+            _uiState.update {
+                it.copy(llmJudgeMessage = "আগে লার্নিং/মডেল হাব থেকে একটি AI মডেল ডাউনলোড ও লোড করুন (অথবা API কনফিগার করুন)।")
+            }
+            return
+        }
+
+        val entries = state.slots.map { slot ->
+            RaceEntry(
+                vehicle = slot.vehicle,
+                odds = slot.oddsText.toDoubleOrNull(),
+                poolMillions = slot.poolText.toDoubleOrNull()
+            )
+        }
+        val activeTrack = if (state.inputMode == PredictionInputMode.CHAMET_3_SLOT) {
+            state.chametKnownTrack
+        } else {
+            state.trackPercents.maxByOrNull { it.value }?.key
+        }
+        val activeSlot = if (state.inputMode == PredictionInputMode.CHAMET_3_SLOT) state.chametKnownSlot else null
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRunningLlmJudge = true, llmJudgeMessage = "সর্বোচ্চ AI বিচারক পর্যবেক্ষণ ও বিশ্লেষণ করছে...") }
+            val auditResult: Result<com.raceiq.pro.engine.LlmJudgeAudit> = if (localLoaded && onDeviceJudge != null) {
+                onDeviceJudge.adjudicateRace(
+                    result = activePred,
+                    entries = entries,
+                    knownTrack = activeTrack,
+                    knownSlot = activeSlot,
+                    history = state.history
+                )
+            } else if (remoteJudgeClient != null && remoteCfg.isConfigured) {
+                runCatching {
+                    remoteJudgeClient.evaluate(
+                        config = remoteCfg,
+                        result = activePred,
+                        entries = entries,
+                        knownTrack = activeTrack,
+                        knownSlot = activeSlot,
+                        history = state.history
+                    )
+                }
+            } else {
+                Result.failure(IllegalStateException("No AI model available"))
+            }
+
+            auditResult.fold(
+                onSuccess = { audit ->
+                    _uiState.update { cur ->
+                        val basePred = cur.prediction ?: activePred
+                        val updatedJudge = basePred.supremeJudge?.copy(llmAudit = audit)
+                        cur.copy(
+                            isRunningLlmJudge = false,
+                            prediction = basePred.copy(supremeJudge = updatedJudge),
+                            llmJudgeMessage = "${audit.modelDisplayName} চূড়ান্ত পর্যবেক্ষণ দিয়েছে (${audit.latencyMs}ms)"
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _uiState.update {
+                        it.copy(
+                            isRunningLlmJudge = false,
+                            llmJudgeMessage = "AI জাজ ব্যর্থ: ${e.message ?: "ত্রুটি"}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     private fun filterDecimalInput(raw: String): String {
         val sb = StringBuilder()
         var dotSeen = false
@@ -631,7 +849,10 @@ class RaceIQViewModel(
         private val storage: EngineStorage,
         private val engine: RaceIQEngine = RaceIQEngine(),
         private val screenshotAnalyzer: ScreenshotAnalyzer? = null,
-        private val liveOverlayFlow: StateFlow<LiveOverlayState>? = null
+        private val liveOverlayFlow: StateFlow<LiveOverlayState>? = null,
+        private val modelManager: LocalModelManager? = null,
+        private val onDeviceJudge: OnDeviceLlmJudgeRunner? = null,
+        private val remoteJudgeClient: RemoteLlmJudgeClient? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -639,7 +860,10 @@ class RaceIQViewModel(
                 storage = storage,
                 engine = engine,
                 screenshotAnalyzer = screenshotAnalyzer,
-                liveOverlayFlow = liveOverlayFlow
+                liveOverlayFlow = liveOverlayFlow,
+                modelManager = modelManager,
+                onDeviceJudge = onDeviceJudge,
+                remoteJudgeClient = remoteJudgeClient
             ) as T
         }
     }

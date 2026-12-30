@@ -24,6 +24,7 @@ import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.engine.VerdictType
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * প্রোগ্রাম্যাটিক ডার্ক-টেলিমেট্রি ফ্লোটিং বাবল ও এক্সপ্যান্ডেবল HUD (Theme.MaterialComponents নির্ভরতা ছাড়াই)
@@ -40,7 +41,10 @@ internal class OverlayHudViewHolder(
     private val onScanNow: () -> Unit,
     private val onToggleAutoCapture: (Boolean) -> Unit,
     private val onOpenApp: () -> Unit,
-    private val onStopOverlay: () -> Unit
+    private val onStopOverlay: () -> Unit,
+    initialScale: Float = 1.0f,
+    private val onScalePreview: (Float) -> Unit = {},
+    private val onScaleCommit: (Float) -> Unit = {}
 ) {
     val rootView: FrameLayout = FrameLayout(context)
 
@@ -50,13 +54,21 @@ internal class OverlayHudViewHolder(
 
     private val hudContainer: LinearLayout
     private val headerBar: LinearLayout
-    private val statusText: TextView
+    private val titleText: TextView
+    private val minusBtn: TextView
+    private val scaleBadge: TextView
+    private val plusBtn: TextView
     private val accuracyBadge: TextView
+    private val minimizeBtn: TextView
+    private val closeBtn: TextView
+    private val statusText: TextView
 
     private val chipTrack: TextView
     private val chipSlot: TextView
     private val chipCarViews = mutableListOf<TextView>()
 
+    private val bodyScroll: ScrollView
+    private val roadCard: LinearLayout
     private val roadTitleText: TextView
     private val roadDetailText: TextView
     private val roadNextText: TextView
@@ -66,6 +78,7 @@ internal class OverlayHudViewHolder(
     private val verdictReason: TextView
     private val valueBetText: TextView
     private val psychText: TextView
+    private val judgeText: TextView
 
     private data class CarRowViews(
         val container: LinearLayout,
@@ -78,18 +91,22 @@ internal class OverlayHudViewHolder(
 
     private val carRows = mutableListOf<CarRowViews>()
     private val scanButton: TextView
+    private val autoLabel: TextView
     private val autoSwitch: Switch
     private val openAppButton: TextView
+    private val resizeHandle: TextView
 
     private var isExpanded: Boolean = true
     private var suppressSwitchCallback: Boolean = false
+    private var hudScale: Float = initialScale.coerceIn(MIN_HUD_SCALE, MAX_HUD_SCALE)
+    private var isResizingByDrag: Boolean = false
 
     init {
         // ১. মিনিমাইজড ফ্লোটিং বাবল
         bubbleContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            val size = dp(56)
+            val size = sdp(56)
             layoutParams = FrameLayout.LayoutParams(size, size)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -102,7 +119,7 @@ internal class OverlayHudViewHolder(
         bubblePickText = TextView(context).apply {
             text = "IQ"
             setTextColor(COLOR_CYAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(13f))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             maxLines = 1
@@ -110,7 +127,7 @@ internal class OverlayHudViewHolder(
         bubbleSubText = TextView(context).apply {
             text = "LIVE"
             setTextColor(COLOR_TEXT_SECONDARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9f))
             gravity = Gravity.CENTER
             maxLines = 1
         }
@@ -121,42 +138,62 @@ internal class OverlayHudViewHolder(
         // ২. এক্সপ্যান্ডেবল HUD কার্ড
         hudContainer = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val maxHudWidth = minOf(dp(304), context.resources.displayMetrics.widthPixels - dp(24))
+            val maxHudWidth = computeHudWidthPx(hudScale)
             layoutParams = FrameLayout.LayoutParams(maxHudWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
             background = roundedDrawable(COLOR_BG_DARK, dp(16), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_CYAN)
             elevation = dp(10).toFloat()
-            setPadding(dp(10), dp(8), dp(10), dp(10))
+            setPadding(sdp(10), sdp(8), sdp(10), sdp(10))
         }
 
-        // হেডার (ড্র্যাগ হ্যান্ডেল + অ্যাকিউরেসি + মিনিমাইজ/ক্লোজ)
+        // হেডার (ড্র্যাগ হ্যান্ডেল + সাইজ −/+ + অ্যাকিউরেসি + মিনিমাইজ/ক্লোজ)
         headerBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setPadding(dp(2), dp(2), dp(2), dp(6))
+            setPadding(dp(2), dp(2), dp(2), sdp(6))
         }
-        val titleText = TextView(context).apply {
+        titleText = TextView(context).apply {
             text = "RaceIQ Live"
             setTextColor(COLOR_CYAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(12.5f))
             typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        minusBtn = createSizeButton("−") {
+            stepHudScale(-0.08f)
+        }
+        scaleBadge = TextView(context).apply {
+            text = "${(hudScale * 100).toInt()}%"
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.5f))
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(3), dp(2), dp(3), dp(2))
+            setOnClickListener { cyclePresetScale() }
+        }
+        plusBtn = createSizeButton("+") {
+            stepHudScale(+0.08f)
         }
         accuracyBadge = TextView(context).apply {
             text = "0R"
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.5f))
             typeface = Typeface.DEFAULT_BOLD
-            background = roundedDrawable(COLOR_SURFACE, dp(8), strokeWidthPx = dp(1), strokeColor = 0xFF263653.toInt())
-            setPadding(dp(7), dp(3), dp(7), dp(3))
+            background = roundedDrawable(COLOR_SURFACE, dp(7), strokeWidthPx = dp(1), strokeColor = 0xFF263653.toInt())
+            setPadding(dp(5), dp(2), dp(5), dp(2))
         }
-        val minimizeBtn = createHeaderIconButton("—") { toggleExpanded(false) }
-        val closeBtn = createHeaderIconButton("✕", COLOR_RED) { onStopOverlay() }
+        minimizeBtn = createHeaderIconButton("—") { toggleExpanded(false) }
+        closeBtn = createHeaderIconButton("✕", COLOR_RED) { onStopOverlay() }
         headerBar.addView(titleText)
-        headerBar.addView(accuracyBadge)
-        headerBar.addView(space(dp(6)))
-        headerBar.addView(minimizeBtn)
+        headerBar.addView(minusBtn)
+        headerBar.addView(scaleBadge)
+        headerBar.addView(plusBtn)
         headerBar.addView(space(dp(4)))
+        headerBar.addView(accuracyBadge)
+        headerBar.addView(space(dp(4)))
+        headerBar.addView(minimizeBtn)
+        headerBar.addView(space(dp(3)))
         headerBar.addView(closeBtn)
         attachDragTouchListener(headerBar, null)
         hudContainer.addView(headerBar)
@@ -165,10 +202,10 @@ internal class OverlayHudViewHolder(
         statusText = TextView(context).apply {
             text = "স্ক্যান অপেক্ষায়..."
             setTextColor(COLOR_TEXT_SECONDARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11f))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(2), 0, dp(2), dp(6))
+            setPadding(dp(2), 0, dp(2), sdp(5))
         }
         hudContainer.addView(statusText)
 
@@ -180,7 +217,7 @@ internal class OverlayHudViewHolder(
         chipTrack = createChip("TRK: ?", weight = 1.2f) { onCycleTrack() }
         chipSlot = createChip("SLOT: মাঝ", weight = 0.8f) { onCycleSlot() }
         trackRow.addView(chipTrack)
-        trackRow.addView(space(dp(6)))
+        trackRow.addView(space(dp(5)))
         trackRow.addView(chipSlot)
         hudContainer.addView(trackRow)
         hudContainer.addView(spaceVertical(dp(5)))
@@ -197,21 +234,14 @@ internal class OverlayHudViewHolder(
             if (i < 2) carsChipRow.addView(space(dp(5)))
         }
         hudContainer.addView(carsChipRow)
-        hudContainer.addView(spaceVertical(dp(7)))
+        hudContainer.addView(spaceVertical(dp(6)))
 
         // স্ক্রলযোগ্য ভার্ডিক্ট + র‍্যাংকড কার সেকশন
-        val bodyScroll = ScrollView(context).apply {
-            val maxBodyH = minOf(dp(250), (context.resources.displayMetrics.heightPixels * 0.36f).toInt())
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                height = ViewGroup.LayoutParams.WRAP_CONTENT
-            }
+        bodyScroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            post {
-                if (measuredHeight > maxBodyH) {
-                    layoutParams = layoutParams.apply { height = maxBodyH }
-                }
-            }
+            post { clampBodyScrollHeight() }
         }
         val bodyContent = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -219,21 +249,21 @@ internal class OverlayHudViewHolder(
         }
 
         // লাইভ রোড % ও আসন্ন রোড পূর্বাভাস বক্স
-        val roadCard = LinearLayout(context).apply {
+        roadCard = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedDrawable(COLOR_SURFACE, dp(9), strokeWidthPx = dp(1), strokeColor = 0xFF284266.toInt())
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(sdp(8), sdp(5), sdp(8), sdp(5))
         }
         roadTitleText = TextView(context).apply {
             text = "রোড বিশ্লেষণ ও পূর্বাভাস:"
             setTextColor(COLOR_CYAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
             typeface = Typeface.DEFAULT_BOLD
         }
         roadDetailText = TextView(context).apply {
             text = "গেম স্ক্রিন স্ক্যানের অপেক্ষায়"
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11f))
             typeface = Typeface.DEFAULT_BOLD
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -241,7 +271,7 @@ internal class OverlayHudViewHolder(
         roadNextText = TextView(context).apply {
             visibility = View.GONE
             setTextColor(COLOR_TEXT_SECONDARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.5f))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -251,35 +281,43 @@ internal class OverlayHudViewHolder(
         bodyContent.addView(roadCard)
         bodyContent.addView(spaceVertical(dp(5)))
 
-        // ভার্ডিক্ট ব্যানার
+        // ভার্ডিক্ট + সর্বোচ্চ বিচারক ব্যানার
         verdictBanner = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedDrawable(COLOR_SURFACE, dp(10), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_MUTED)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
         }
         verdictTitle = TextView(context).apply {
             text = "গেম ওপেন করে স্ক্যান দিন"
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(12.5f))
             typeface = Typeface.DEFAULT_BOLD
         }
         verdictReason = TextView(context).apply {
             text = "ট্র্যাক ও ৩ গাড়ি দেখা গেলেই লাইভ প্রেডিকশন দেখাবে"
             setTextColor(COLOR_TEXT_SECONDARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
         valueBetText = TextView(context).apply {
             visibility = View.GONE
             setTextColor(COLOR_AMBER)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
             typeface = Typeface.DEFAULT_BOLD
         }
         psychText = TextView(context).apply {
             visibility = View.GONE
             setTextColor(COLOR_CYAN)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        judgeText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(COLOR_GREEN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+            typeface = Typeface.DEFAULT_BOLD
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -287,6 +325,7 @@ internal class OverlayHudViewHolder(
         verdictBanner.addView(verdictReason)
         verdictBanner.addView(valueBetText)
         verdictBanner.addView(psychText)
+        verdictBanner.addView(judgeText)
         bodyContent.addView(verdictBanner)
         bodyContent.addView(spaceVertical(dp(6)))
 
@@ -299,9 +338,9 @@ internal class OverlayHudViewHolder(
         }
         bodyScroll.addView(bodyContent)
         hudContainer.addView(bodyScroll)
-        hudContainer.addView(spaceVertical(dp(8)))
+        hudContainer.addView(spaceVertical(dp(7)))
 
-        // ফুটার কন্ট্রোল (Scan, Auto 3s, App)
+        // ফুটার কন্ট্রোল (Scan, Auto, App, Corner Resize Grip ◢)
         val footerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -310,11 +349,11 @@ internal class OverlayHudViewHolder(
         scanButton = TextView(context).apply {
             text = "স্ক্যান"
             setTextColor(Color.BLACK)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11f))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = roundedDrawable(COLOR_CYAN, dp(9))
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { onScanNow() }
         }
@@ -322,12 +361,12 @@ internal class OverlayHudViewHolder(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = roundedDrawable(COLOR_SURFACE, dp(9))
-            setPadding(dp(7), dp(3), dp(5), dp(3))
+            setPadding(dp(6), dp(2), dp(4), dp(2))
         }
-        val autoLabel = TextView(context).apply {
+        autoLabel = TextView(context).apply {
             text = "অটো"
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
         }
         autoSwitch = Switch(context).apply {
             isChecked = true
@@ -343,23 +382,37 @@ internal class OverlayHudViewHolder(
         openAppButton = TextView(context).apply {
             text = "অ্যাপ"
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = roundedDrawable(COLOR_SURFACE, dp(9), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_MUTED)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
             setOnClickListener { onOpenApp() }
         }
 
+        resizeHandle = TextView(context).apply {
+            text = "◢"
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedDrawable(COLOR_SURFACE, dp(8), strokeWidthPx = dp(1), strokeColor = COLOR_BORDER_CYAN)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+        }
+        attachResizeTouchListener(resizeHandle)
+
         footerRow.addView(scanButton)
-        footerRow.addView(space(dp(6)))
+        footerRow.addView(space(dp(5)))
         footerRow.addView(autoWrap)
-        footerRow.addView(space(dp(6)))
+        footerRow.addView(space(dp(5)))
         footerRow.addView(openAppButton)
+        footerRow.addView(space(dp(5)))
+        footerRow.addView(resizeHandle)
         hudContainer.addView(footerRow)
 
         rootView.addView(bubbleContainer)
         rootView.addView(hudContainer)
+        applyHudScale(hudScale)
         toggleExpanded(true)
     }
 
@@ -367,12 +420,88 @@ internal class OverlayHudViewHolder(
         isExpanded = expanded
         bubbleContainer.visibility = if (expanded) View.GONE else View.VISIBLE
         hudContainer.visibility = if (expanded) View.VISIBLE else View.GONE
+        if (expanded) {
+            bodyScroll.post { clampBodyScrollHeight() }
+        }
     }
 
     fun isHudExpanded(): Boolean = isExpanded
 
+    fun currentHudScale(): Float = hudScale
+
+    fun applyHudScale(newScale: Float) {
+        val clamped = newScale.coerceIn(MIN_HUD_SCALE, MAX_HUD_SCALE)
+        hudScale = clamped
+        scaleBadge.text = "${(clamped * 100).toInt()}%"
+
+        val bubbleSize = dp((56 * clamped).roundToInt().coerceIn(40, 84))
+        bubbleContainer.layoutParams = bubbleContainer.layoutParams.apply {
+            width = bubbleSize
+            height = bubbleSize
+        }
+        bubblePickText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(13f))
+        bubbleSubText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9f))
+
+        hudContainer.layoutParams = hudContainer.layoutParams.apply {
+            width = computeHudWidthPx(clamped)
+        }
+        hudContainer.setPadding(sdp(10), sdp(8), sdp(10), sdp(10))
+
+        titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(12.5f))
+        scaleBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.5f))
+        accuracyBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.5f))
+        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11f))
+
+        chipTrack.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+        chipSlot.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+        chipTrack.setPadding(sdp(6), sdp(5), sdp(6), sdp(5))
+        chipSlot.setPadding(sdp(6), sdp(5), sdp(6), sdp(5))
+        chipCarViews.forEach { chip ->
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+            chip.setPadding(sdp(5), sdp(5), sdp(5), sdp(5))
+        }
+
+        roadCard.setPadding(sdp(8), sdp(5), sdp(8), sdp(5))
+        roadTitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
+        roadDetailText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11f))
+        roadNextText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.5f))
+
+        verdictBanner.setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
+        verdictTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(12.5f))
+        verdictReason.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+        valueBetText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+        psychText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
+        judgeText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+
+        carRows.forEach { row ->
+            row.container.setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
+            row.titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11.5f))
+            row.oddsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+            row.winPctText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11.5f))
+            row.winButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
+            row.winButton.setPadding(sdp(7), sdp(3), sdp(7), sdp(3))
+        }
+
+        scanButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(11f))
+        scanButton.setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
+        autoLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
+        openAppButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
+        openAppButton.setPadding(sdp(8), sdp(6), sdp(8), sdp(6))
+
+        bodyScroll.layoutParams = bodyScroll.layoutParams.apply {
+            height = ViewGroup.LayoutParams.WRAP_CONTENT
+        }
+        bodyScroll.post { clampBodyScrollHeight() }
+        rootView.requestLayout()
+    }
+
     fun render(state: LiveOverlayState) {
-        val topPick = state.prediction?.primaryPick ?: state.prediction?.mathLeader
+        if (!isResizingByDrag && abs(state.hudScale - hudScale) > 0.015f) {
+            applyHudScale(state.hudScale)
+        }
+        val topPick = state.prediction?.supremeJudge?.finalPick
+            ?: state.prediction?.primaryPick
+            ?: state.prediction?.mathLeader
         bubblePickText.text = topPick?.let { shortVehicleName(it) } ?: "IQ"
         bubbleSubText.text = when {
             state.detectedWinner != null -> "WIN"
@@ -434,6 +563,7 @@ internal class OverlayHudViewHolder(
             verdictReason.text = state.statusMessage
             valueBetText.visibility = View.GONE
             psychText.visibility = View.GONE
+            judgeText.visibility = View.GONE
         } else {
             val (bg, stroke, titleColor, badge) = when (pred.verdict) {
                 VerdictType.HIGH_CONFIDENCE -> Quad(0xFF0B2E26.toInt(), COLOR_GREEN, COLOR_GREEN, "HIGH")
@@ -466,6 +596,23 @@ internal class OverlayHudViewHolder(
                 psychText.text = "সাইকো: $sigLabel$biasScore$ruleTag"
             } else {
                 psychText.visibility = View.GONE
+            }
+
+            val judge = pred.supremeJudge
+            if (judge != null) {
+                judgeText.visibility = View.VISIBLE
+                val jColor = when (judge.finalVerdict) {
+                    VerdictType.HIGH_CONFIDENCE -> COLOR_GREEN
+                    VerdictType.UPSET_ALERT -> COLOR_AMBER
+                    VerdictType.SKIP -> COLOR_TEXT_SECONDARY
+                }
+                judgeText.setTextColor(jColor)
+                val pickLabel = judge.finalPick?.label ?: "SKIP"
+                val aiTag = judge.llmAudit?.let { " • 🤖${it.modelDisplayName}" }
+                    ?: state.activeAiJudgeLabel?.let { " • $it" }.orEmpty()
+                judgeText.text = "বিচারক: $pickLabel (${judge.alignment.label} • ${String.format(Locale.US, "%.0f", judge.finalConfidencePct)}%)$aiTag"
+            } else {
+                judgeText.visibility = View.GONE
             }
         }
 
@@ -598,12 +745,92 @@ internal class OverlayHudViewHolder(
         return TextView(context).apply {
             text = label
             setTextColor(color)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             background = roundedDrawable(COLOR_SURFACE, dp(8))
-            setPadding(dp(9), dp(3), dp(9), dp(3))
+            setPadding(dp(8), dp(3), dp(8), dp(3))
             setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createSizeButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = roundedDrawable(COLOR_SURFACE, dp(6), strokeWidthPx = dp(1), strokeColor = 0xFF283A5A.toInt())
+            setPadding(dp(7), dp(1), dp(7), dp(1))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun stepHudScale(delta: Float) {
+        val next = (hudScale + delta).coerceIn(MIN_HUD_SCALE, MAX_HUD_SCALE)
+        applyHudScale(next)
+        onScalePreview(next)
+        onScaleCommit(next)
+    }
+
+    private fun cyclePresetScale() {
+        val presets = listOf(0.80f, 1.00f, 1.22f, 1.42f)
+        val next = presets.firstOrNull { it > hudScale + 0.04f } ?: presets.first()
+        applyHudScale(next)
+        onScalePreview(next)
+        onScaleCommit(next)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachResizeTouchListener(view: View) {
+        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        var startRawX = 0f
+        var startRawY = 0f
+        var startScale = 1.0f
+        var moved = false
+
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startRawX = event.rawX
+                    startRawY = event.rawY
+                    startScale = hudScale
+                    moved = false
+                    isResizingByDrag = true
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - startRawX
+                    val dy = event.rawY - startRawY
+                    if (!moved && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        moved = true
+                    }
+                    if (moved) {
+                        val deltaScale = ((dx / density) + (dy / density)) / 360f
+                        val next = (startScale + deltaScale).coerceIn(MIN_HUD_SCALE, MAX_HUD_SCALE)
+                        applyHudScale(next)
+                        onScalePreview(next)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    isResizingByDrag = false
+                    if (!moved) {
+                        cyclePresetScale()
+                    } else {
+                        onScaleCommit(hudScale)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    isResizingByDrag = false
+                    if (moved) onScaleCommit(hudScale)
+                    true
+                }
+                else -> false
+            }
         }
     }
 
@@ -694,6 +921,30 @@ internal class OverlayHudViewHolder(
         layoutParams = LinearLayout.LayoutParams(1, heightPx)
     }
 
+    private fun computeHudWidthPx(scale: Float): Int {
+        val screenW = context.resources.displayMetrics.widthPixels
+        val desired = dp((BASE_HUD_WIDTH_DP * scale).roundToInt())
+        return desired.coerceIn(dp(198), (screenW - dp(12)).coerceAtLeast(dp(200)))
+    }
+
+    private fun clampBodyScrollHeight() {
+        val screenH = context.resources.displayMetrics.heightPixels
+        val maxBodyH = dp((BASE_BODY_MAX_DP * hudScale).roundToInt())
+            .coerceIn(dp(135), (screenH * 0.56f).toInt().coerceAtLeast(dp(140)))
+        if (bodyScroll.measuredHeight > maxBodyH) {
+            bodyScroll.layoutParams = bodyScroll.layoutParams.apply { height = maxBodyH }
+        }
+    }
+
+    private fun sdp(value: Int): Int {
+        return dp((value * hudScale).roundToInt().coerceAtLeast(1))
+    }
+
+    private fun ssp(valueSp: Float): Float {
+        val scaled = valueSp * (0.72f + 0.28f * hudScale)
+        return scaled.coerceIn(8.0f, 20.0f)
+    }
+
     private fun dp(value: Int): Int {
         return TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_DIP,
@@ -705,6 +956,11 @@ internal class OverlayHudViewHolder(
     private data class Quad(val bg: Int, val stroke: Int, val text: Int, val tag: String)
 
     companion object {
+        const val MIN_HUD_SCALE = 0.70f
+        const val MAX_HUD_SCALE = 1.50f
+        private const val BASE_HUD_WIDTH_DP = 304
+        private const val BASE_BODY_MAX_DP = 250
+
         private const val COLOR_BG_DARK = 0xEE0B1220.toInt()
         private const val COLOR_SURFACE = 0xFF131E33.toInt()
         private const val COLOR_CYAN = 0xFF22D3EE.toInt()

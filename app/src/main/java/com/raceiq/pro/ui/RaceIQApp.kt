@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,12 +42,17 @@ import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AutoGraph
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Speed
@@ -87,6 +93,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -95,7 +102,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,6 +117,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.raceiq.pro.engine.CarPrediction
 import com.raceiq.pro.engine.DiscoveredTechnique
+import com.raceiq.pro.engine.JudgeAlignment
 import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.PsychologySignalType
@@ -119,6 +129,11 @@ import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.engine.VerdictType
+import com.raceiq.pro.llm.LocalModelManager
+import com.raceiq.pro.llm.ModelInstallState
+import com.raceiq.pro.llm.ModelInstallStatus
+import com.raceiq.pro.llm.RemoteJudgeConfig
+import com.raceiq.pro.llm.RemoteJudgeProvider
 import com.raceiq.pro.service.LiveOverlayState
 import com.raceiq.pro.service.OverlayCaptureService
 import java.util.Locale
@@ -198,7 +213,11 @@ fun RaceIQApp(viewModel: RaceIQViewModel) {
                 .padding(padding)
         ) {
             when (currentTab) {
-                AppTab.PREDICT -> PredictScreen(state = state, viewModel = viewModel)
+                AppTab.PREDICT -> PredictScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    onOpenModelsTab = { currentTab = AppTab.LEARNING }
+                )
                 AppTab.MATRIX -> SpeedMatrixScreen()
                 AppTab.LEARNING -> LearningScreen(state = state, viewModel = viewModel)
             }
@@ -208,7 +227,11 @@ fun RaceIQApp(viewModel: RaceIQViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
+private fun PredictScreen(
+    state: RaceIQUiState,
+    viewModel: RaceIQViewModel,
+    onOpenModelsTab: () -> Unit = {}
+) {
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -365,6 +388,14 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         val prediction = state.prediction
         if (prediction != null) {
             item {
+                SupremeJudgeVerdictCard(
+                    result = prediction,
+                    state = state,
+                    onRunAiJudge = { viewModel.runSupremeJudgeAiAudit() },
+                    onOpenModelsTab = onOpenModelsTab
+                )
+            }
+            item {
                 PredictionResultCard(result = prediction)
             }
             item {
@@ -500,6 +531,13 @@ private fun LiveAutoLoggerCard(overlay: LiveOverlayState) {
     var canDrawOverlays by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var hasNotificationPerm by remember { mutableStateOf(hasPostNotificationPermission(context)) }
     var autoCapturePreferred by remember { mutableStateOf(overlay.isAutoCaptureEnabled) }
+    var hudScaleUi by remember { mutableStateOf(OverlayCaptureService.loadPreferredHudScale(context)) }
+
+    LaunchedEffect(overlay.hudScale) {
+        if (overlay.isOverlayRunning && kotlin.math.abs(overlay.hudScale - hudScaleUi) > 0.02f) {
+            hudScaleUi = overlay.hudScale
+        }
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -733,6 +771,53 @@ private fun LiveAutoLoggerCard(overlay: LiveOverlayState) {
                         checkedTrackColor = RaceIQColors.PrimaryCyan
                     )
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ফ্লোটিং HUD-এর সাইজ (কর্নারে ◢ টেনেও ছোট/বড় করা যায়)",
+                        color = RaceIQColors.TextSecondary,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${(hudScaleUi * 100).roundToInt()}%",
+                        color = RaceIQColors.PrimaryCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+                Slider(
+                    value = hudScaleUi,
+                    onValueChange = { hudScaleUi = it },
+                    onValueChangeFinished = { OverlayCaptureService.setHudScale(context, hudScaleUi) },
+                    valueRange = 0.70f..1.50f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = RaceIQColors.PrimaryCyan,
+                        activeTrackColor = RaceIQColors.PrimaryCyan
+                    )
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "ছোট 80%" to 0.80f,
+                        "মাঝারি 100%" to 1.00f,
+                        "বড় 122%" to 1.22f,
+                        "মেগা 142%" to 1.42f
+                    ).forEach { (label, presetScale) ->
+                        PresetChip(label = label) {
+                            hudScaleUi = presetScale
+                            OverlayCaptureService.setHudScale(context, presetScale)
+                        }
+                    }
+                }
             }
 
             if (!overlay.isOverlayRunning) {
@@ -1476,6 +1561,270 @@ private fun PredictionResultCard(result: PredictionResult) {
     }
 }
 
+@Composable
+private fun SupremeJudgeVerdictCard(
+    result: PredictionResult,
+    state: RaceIQUiState,
+    onRunAiJudge: () -> Unit,
+    onOpenModelsTab: () -> Unit
+) {
+    val judge = result.supremeJudge ?: return
+    val judgeAccent = when (judge.alignment) {
+        JudgeAlignment.UNANIMOUS -> RaceIQColors.HighConfidence
+        JudgeAlignment.TRAP_VETO -> RaceIQColors.UpsetAlert
+        JudgeAlignment.CONFLICT_RESOLVED -> RaceIQColors.PrimaryCyan
+        JudgeAlignment.HIGH_VARIANCE_SKIP -> RaceIQColors.SkipRed
+    }
+    val hasExternalAi = state.onDeviceLlmState.loadedModelPath != null || state.remoteJudgeConfig.isConfigured
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = RaceIQColors.SurfaceCard),
+        border = BorderStroke(1.8.dp, judgeAccent.copy(alpha = 0.78f)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Gavel,
+                        contentDescription = null,
+                        tint = judgeAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "সর্বোচ্চ বিচারক (Supreme Judge)",
+                        color = RaceIQColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    color = judgeAccent.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, judgeAccent.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = judge.alignment.label,
+                        color = judgeAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Surface(
+                color = judgeAccent.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, judgeAccent.copy(alpha = 0.4f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "চূড়ান্ত রায়: ${judge.finalPick?.label ?: "SKIP (বেট এড়িয়ে যান)"}",
+                            color = judgeAccent,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = "${fmt1(judge.finalConfidencePct)}%",
+                            color = judgeAccent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                    Text(
+                        text = "স্টেক পরামর্শ: ${judge.stakeAdvice}" +
+                            (judge.backupPick?.let { " • ব্যাকআপ: ${it.label}" }.orEmpty()),
+                        color = RaceIQColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "১. পর্যবেক্ষণ: ${judge.observationSummary}",
+                    color = RaceIQColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "৩. চূড়ান্ত বিশ্লেষণ: ${judge.deepReasoningSummary}",
+                    color = RaceIQColors.TextPrimary,
+                    fontSize = 12.sp
+                )
+            }
+
+            Text(
+                text = "২. পরীক্ষণ — ৪টি স্পেশালিস্ট মডেলের ক্রস-এক্সামিনেশন",
+                color = RaceIQColors.PrimaryCyan,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                judge.specialistVotes.forEach { vote ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(RaceIQColors.SurfaceElevated)
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = vote.modelName,
+                                color = RaceIQColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${vote.favoredVehicle?.label ?: "SKIP"} (${fmt0Or1(vote.confidencePct)}% • ওয়েট ${vote.reliabilityWeightPct.roundToInt()}%)",
+                                color = RaceIQColors.PrimaryCyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = vote.rationale,
+                            color = RaceIQColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+
+            val audit = judge.llmAudit
+            if (audit != null) {
+                Surface(
+                    color = RaceIQColors.SurfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, RaceIQColors.SecondaryIndigo.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "AI মডেল অডিট: ${audit.modelDisplayName}",
+                                color = RaceIQColors.SecondaryIndigo,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp
+                            )
+                            Text(
+                                text = "${audit.recommendedVehicle?.label ?: "SKIP"} (${audit.latencyMs}ms)",
+                                color = RaceIQColors.HighConfidence,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Text(
+                            text = "পর্যবেক্ষণ: ${audit.observation}",
+                            color = RaceIQColors.TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        Text(
+                            text = "পরীক্ষণ: ${audit.verification}",
+                            color = RaceIQColors.TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        Text(
+                            text = "রায় ও যুক্তি: ${audit.reasoning}",
+                            color = RaceIQColors.TextPrimary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasExternalAi) {
+                    FilledTonalButton(
+                        onClick = onRunAiJudge,
+                        enabled = !state.isRunningLlmJudge,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp)
+                    ) {
+                        if (state.isRunningLlmJudge) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("AI বিচার করছে...", fontSize = 12.sp)
+                        } else {
+                            Text(
+                                text = if (audit == null) "লোড করা AI জাজ চালান" else "পুনরায় AI বিচার করুন",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onOpenModelsTab,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp)
+                    ) {
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("অফলাইন AI মডেল ডাউনলোড / লিংক", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            state.llmJudgeMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    color = RaceIQColors.TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+private fun fmt0Or1(v: Double): String = String.format(Locale.US, "%.0f", v)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PsychologyAndTechniquesCard(
@@ -2169,6 +2518,10 @@ private fun LearningScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         }
 
         item {
+            AiModelsHubCard(state = state, viewModel = viewModel)
+        }
+
+        item {
             SectionCard(title = "স্পিড হিসাবের পদ্ধতি") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SpeedAggregationMode.entries.forEach { mode ->
@@ -2348,6 +2701,420 @@ private fun LearningScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("লার্নিং ডেটা রিসেট করুন", color = RaceIQColors.SkipRed)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiModelsHubCard(state: RaceIQUiState, viewModel: RaceIQViewModel) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var showRemoteEditor by remember { mutableStateOf(false) }
+    var remoteProvider by remember(state.remoteJudgeConfig) { mutableStateOf(state.remoteJudgeConfig.provider) }
+    var remoteEndpoint by remember(state.remoteJudgeConfig) { mutableStateOf(state.remoteJudgeConfig.endpointUrl) }
+    var remoteModel by remember(state.remoteJudgeConfig) { mutableStateOf(state.remoteJudgeConfig.modelName) }
+    var remoteApiKey by remember(state.remoteJudgeConfig) { mutableStateOf(state.remoteJudgeConfig.apiKey) }
+
+    val modelFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCustomAiModel(uri)
+        }
+    }
+
+    fun openUrlInBrowser(url: String) {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(context, "লিংক খোলা যায়নি", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun copyDownloadUrl(name: String, url: String) {
+        clipboard.setText(AnnotatedString(url))
+        Toast.makeText(context, "$name-এর ডাউনলোড লিংক কপি হয়েছে", Toast.LENGTH_SHORT).show()
+    }
+
+    SectionCard(title = "সর্বোচ্চ বিচারক AI মডেল হাব (ডাউনলোড ও লিংক)") {
+        Text(
+            text = "মডেলগুলোর সাইজ 328 MB – 2.3 GB হওয়ায় APK ফাইলের সাথে আগে থেকে যুক্ত করা যায় না; এখান থেকে সরাসরি অ্যাপেই ডাউনলোড করুন অথবা অফিসিয়াল লিংক থেকে ডাউনলোড করে ফাইলটি ইমপোর্ট করুন।",
+            color = RaceIQColors.TextSecondary,
+            fontSize = 12.sp
+        )
+
+        val llm = state.onDeviceLlmState
+        Surface(
+            color = RaceIQColors.SurfaceElevated,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(
+                1.dp,
+                if (llm.loadedModelPath != null) RaceIQColors.HighConfidence.copy(alpha = 0.55f)
+                else RaceIQColors.SurfaceBorder
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (llm.loadedModelPath != null) {
+                            "সক্রিয় অফলাইন AI: ${llm.loadedModelName} (${if (llm.usedGpu) "GPU" else "CPU"})"
+                        } else {
+                            "বিল্ট-ইন ৪-মডেল অফলাইন সুপ্রিম কোর্ট চালু"
+                        },
+                        color = if (llm.loadedModelPath != null) RaceIQColors.HighConfidence else RaceIQColors.PrimaryCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (llm.loadedModelPath != null) {
+                        TextButton(
+                            onClick = { viewModel.unloadLocalAiModel() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("আনলোড", color = RaceIQColors.UpsetAlert, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Text(
+                    text = state.llmJudgeMessage ?: llm.statusMessage,
+                    color = RaceIQColors.TextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedButton(
+                onClick = { modelFilePicker.launch(arrayOf("*/*")) },
+                shape = RoundedCornerShape(9.dp)
+            ) {
+                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(".litertlm ফাইল ইমপোর্ট", fontSize = 12.sp)
+            }
+            OutlinedButton(
+                onClick = { openUrlInBrowser("https://huggingface.co/litert-community") },
+                shape = RoundedCornerShape(9.dp)
+            ) {
+                Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("সব মডেল পেজ", fontSize = 12.sp)
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            state.modelCatalog.forEach { spec ->
+                val install = state.modelInstallStates[spec.id] ?: ModelInstallState(spec.id)
+                val isLoadedNow = llm.loadedModelPath != null && install.filePath == llm.loadedModelPath
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(RaceIQColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (isLoadedNow) RaceIQColors.HighConfidence.copy(alpha = 0.65f)
+                            else RaceIQColors.SurfaceBorder,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = spec.name,
+                            color = RaceIQColors.TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            color = RaceIQColors.SurfaceCard,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = spec.badge,
+                                color = RaceIQColors.PrimaryCyan,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "${spec.roleDescription} (সর্বনিম্ন ${spec.minRamGb}GB RAM)",
+                        color = RaceIQColors.TextSecondary,
+                        fontSize = 11.5.sp
+                    )
+
+                    if (install.status == ModelInstallStatus.DOWNLOADING || install.status == ModelInstallStatus.IMPORTING) {
+                        LinearProgressIndicator(
+                            progress = { (install.progressPct / 100f).coerceIn(0.02f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = RaceIQColors.PrimaryCyan,
+                            trackColor = RaceIQColors.SurfaceCard
+                        )
+                    }
+
+                    install.message?.let { msg ->
+                        Text(
+                            text = msg,
+                            color = if (install.status == ModelInstallStatus.ERROR) RaceIQColors.SkipRed else RaceIQColors.HighConfidence,
+                            fontSize = 11.sp
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        when (install.status) {
+                            ModelInstallStatus.INSTALLED -> {
+                                val path = install.filePath
+                                if (path != null) {
+                                    Button(
+                                        onClick = { if (!isLoadedNow) viewModel.loadLocalAiModel(path, spec) },
+                                        enabled = !isLoadedNow && !llm.isLoading,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isLoadedNow) RaceIQColors.HighConfidence else RaceIQColors.PrimaryCyan,
+                                            contentColor = RaceIQColors.BgDark
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (isLoadedNow) "লোড আছে ✓" else "লোড ও সক্রিয়",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.deleteLocalAiModel(path) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("মুছুন", color = RaceIQColors.SkipRed, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            ModelInstallStatus.DOWNLOADING -> {
+                                OutlinedButton(
+                                    onClick = { viewModel.cancelAiModelDownload(spec.id) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text("বাতিল", color = RaceIQColors.SkipRed, fontSize = 11.sp)
+                                }
+                            }
+                            ModelInstallStatus.IMPORTING -> {
+                                Text("ইমপোর্ট হচ্ছে...", color = RaceIQColors.PrimaryCyan, fontSize = 11.sp)
+                            }
+                            ModelInstallStatus.NOT_INSTALLED, ModelInstallStatus.ERROR -> {
+                                if (spec.directInAppDownload) {
+                                    Button(
+                                        onClick = { viewModel.downloadAiModel(spec) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = RaceIQColors.PrimaryCyan,
+                                            contentColor = RaceIQColors.BgDark
+                                        )
+                                    ) {
+                                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("অ্যাপে ডাউনলোড", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val target = if (spec.directInAppDownload) spec.downloadUrl else spec.modelPageUrl
+                                openUrlInBrowser(target)
+                            },
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (spec.directInAppDownload) "ডাউনলোড লিংক" else "লাইসেন্স ও লিংক", fontSize = 11.sp)
+                        }
+
+                        OutlinedButton(
+                            onClick = { copyDownloadUrl(spec.name, spec.downloadUrl) },
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("লিংক কপি", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.customModels.isNotEmpty()) {
+            HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+            Text(
+                text = "ইমপোর্ট করা কাস্টম মডেল (${state.customModels.size})",
+                color = RaceIQColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.5.sp
+            )
+            state.customModels.forEach { custom ->
+                val isLoadedNow = llm.loadedModelPath == custom.filePath
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(RaceIQColors.SurfaceElevated)
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = custom.fileName,
+                            color = RaceIQColors.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = LocalModelManager.formatMb(custom.sizeBytes),
+                            color = RaceIQColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { if (!isLoadedNow) viewModel.loadLocalAiModel(custom.filePath, null) },
+                            enabled = !isLoadedNow && !llm.isLoading,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(if (isLoadedNow) "লোড আছে" else "লোড", fontSize = 11.sp)
+                        }
+                        TextButton(onClick = { viewModel.deleteLocalAiModel(custom.filePath) }) {
+                            Text("মুছুন", color = RaceIQColors.SkipRed, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { showRemoteEditor = !showRemoteEditor }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "ঐচ্ছিক: Gemini API / Ollama / OpenRouter জাজ",
+                color = RaceIQColors.PrimaryCyan,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+            )
+            Text(
+                text = if (showRemoteEditor) "লুকান" else if (state.remoteJudgeConfig.isConfigured) "সক্রিয় ✓" else "সেটআপ",
+                color = if (state.remoteJudgeConfig.isConfigured) RaceIQColors.HighConfidence else RaceIQColors.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        if (showRemoteEditor) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    RemoteJudgeProvider.entries.forEach { p ->
+                        FilterChip(
+                            selected = remoteProvider == p,
+                            onClick = {
+                                remoteProvider = p
+                                if (p != RemoteJudgeProvider.NONE) {
+                                    if (remoteEndpoint.isBlank()) remoteEndpoint = p.defaultEndpoint
+                                    if (remoteModel.isBlank()) remoteModel = p.defaultModel
+                                }
+                            },
+                            label = { Text(p.name, fontSize = 11.sp) }
+                        )
+                    }
+                }
+                if (remoteProvider != RemoteJudgeProvider.NONE) {
+                    OutlinedTextField(
+                        value = remoteEndpoint,
+                        onValueChange = { remoteEndpoint = it },
+                        label = { Text("এন্ডপয়েন্ট URL", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = remoteModel,
+                        onValueChange = { remoteModel = it },
+                        label = { Text("মডেল নাম (যেমন gemini-2.5-flash / deepseek-r1)", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = remoteApiKey,
+                        onValueChange = { remoteApiKey = it },
+                        label = { Text("API কী (লোকাল Ollama-তে খালি রাখুন)", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Button(
+                    onClick = {
+                        viewModel.updateRemoteJudgeConfig(
+                            RemoteJudgeConfig(
+                                provider = remoteProvider,
+                                endpointUrl = remoteEndpoint,
+                                modelName = remoteModel,
+                                apiKey = remoteApiKey
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(9.dp)
+                ) {
+                    Text("রিমোট AI জাজ সেভ করুন", fontWeight = FontWeight.Bold)
+                }
             }
         }
     }

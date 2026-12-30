@@ -21,7 +21,10 @@ class MainActivity : ComponentActivity() {
             storage = app.repository,
             engine = app.engine,
             screenshotAnalyzer = app.screenshotReader,
-            liveOverlayFlow = LiveOverlayBus.state
+            liveOverlayFlow = LiveOverlayBus.state,
+            modelManager = app.modelManager,
+            onDeviceJudge = app.onDeviceJudge,
+            remoteJudgeClient = app.remoteJudgeClient
         )
     }
 

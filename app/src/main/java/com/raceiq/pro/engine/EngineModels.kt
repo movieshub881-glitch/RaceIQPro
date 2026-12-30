@@ -56,7 +56,8 @@ data class PredictionResult(
     val reason: String,
     val rankedCars: List<CarPrediction>,
     val psychologyReport: PsychologyReport? = null,
-    val activeTechniques: List<DiscoveredTechnique> = emptyList()
+    val activeTechniques: List<DiscoveredTechnique> = emptyList(),
+    val supremeJudge: SupremeJudgeVerdict? = null
 )
 
 enum class RoadAnalysisMode(val label: String) {
@@ -161,6 +162,50 @@ data class DiscoveredTechnique(
     val appliesToCurrentRace: Boolean = false,
     val favoredVehicle: Vehicle? = null,
     val penalizedVehicle: Vehicle? = null
+)
+
+enum class JudgeAlignment(val label: String) {
+    UNANIMOUS("সর্বসম্মত সিদ্ধান্ত"),
+    CONFLICT_RESOLVED("দ্বন্দ্ব মীমাংসা ও রায়"),
+    TRAP_VETO("ট্র্যাপ ভেটো ও রিভার্সাল"),
+    HIGH_VARIANCE_SKIP("অনিশ্চিত মার্কেট — স্কিপ রায়")
+}
+
+data class SpecialistVote(
+    val modelName: String,
+    val favoredVehicle: Vehicle?,
+    val confidencePct: Double,
+    val reliabilityWeightPct: Double,
+    val rationale: String
+)
+
+data class LlmJudgeAudit(
+    val modelId: String,
+    val modelDisplayName: String,
+    val recommendedVehicle: Vehicle?,
+    val shouldSkip: Boolean = false,
+    val confidencePct: Double? = null,
+    val observation: String,
+    val verification: String,
+    val reasoning: String,
+    val generatedAtMillis: Long = 0L,
+    val latencyMs: Long = 0L,
+    val usedGpu: Boolean = false
+)
+
+data class SupremeJudgeVerdict(
+    val finalPick: Vehicle?,
+    val backupPick: Vehicle?,
+    val finalVerdict: VerdictType,
+    val alignment: JudgeAlignment,
+    val finalConfidencePct: Double,
+    val stakeAdvice: String,
+    val observationSummary: String,
+    val crossExaminationSummary: String,
+    val deepReasoningSummary: String,
+    val specialistVotes: List<SpecialistVote> = emptyList(),
+    val consensusScorePct: Double = 0.0,
+    val llmAudit: LlmJudgeAudit? = null
 )
 
 data class EngineSnapshot(

@@ -67,6 +67,7 @@ class OverlayCaptureService : Service() {
     private var overlayAttached: Boolean = false
     private var autoCaptureEnabled: Boolean = true
     private var foregroundStartedType: Int = -1
+    private var currentHudScale: Float = 1.0f
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -74,6 +75,8 @@ class OverlayCaptureService : Service() {
         super.onCreate()
         app = application as RaceIQApplication
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        currentHudScale = prefs.getFloat(KEY_HUD_SCALE, 1.0f)
+            .coerceIn(OverlayHudViewHolder.MIN_HUD_SCALE, OverlayHudViewHolder.MAX_HUD_SCALE)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         coordinator = RaceAutoSessionCoordinator(app.engine)
         serviceScope.launch {
@@ -144,7 +147,13 @@ class OverlayCaptureService : Service() {
             onScanNow = { triggerManualOrPermissionCapture() },
             onToggleAutoCapture = { enabled -> setAutoCaptureState(enabled) },
             onOpenApp = { openMainApp() },
-            onStopOverlay = { stopSelfCleanly() }
+            onStopOverlay = { stopSelfCleanly() },
+            initialScale = currentHudScale,
+            onScalePreview = { scale ->
+                currentHudScale = scale
+                clampOverlayPosition()
+            },
+            onScaleCommit = { scale -> saveAndPublishHudScale(scale) }
         )
 
         attachOverlayWindowIfPermitted()
@@ -186,6 +195,16 @@ class OverlayCaptureService : Service() {
                 val requested = intent.getBooleanExtra(EXTRA_AUTO_CAPTURE, true)
                 startForegroundCompat(useMediaProjection = screenCaptureController.isActive)
                 setAutoCaptureState(requested)
+            }
+
+            ACTION_SET_HUD_SCALE -> {
+                val requested = intent.getFloatExtra(EXTRA_HUD_SCALE, currentHudScale)
+                    .coerceIn(OverlayHudViewHolder.MIN_HUD_SCALE, OverlayHudViewHolder.MAX_HUD_SCALE)
+                startForegroundCompat(useMediaProjection = screenCaptureController.isActive)
+                mainHandler.post {
+                    hudHolder.applyHudScale(requested)
+                    saveAndPublishHudScale(requested)
+                }
             }
 
             ACTION_STOP_SERVICE -> {
@@ -476,9 +495,14 @@ class OverlayCaptureService : Service() {
     }
 
     private fun applyCoordinatorUpdate(update: SessionUpdate) {
-        LiveOverlayBus.publish(update.overlayState)
+        val prev = LiveOverlayBus.state.value
+        val enrichedState = update.overlayState.copy(
+            hudScale = currentHudScale,
+            activeAiJudgeLabel = prev.activeAiJudgeLabel
+        )
+        LiveOverlayBus.publish(enrichedState)
         mainHandler.post {
-            hudHolder.render(update.overlayState)
+            hudHolder.render(enrichedState)
             updateNotification()
         }
 
@@ -501,6 +525,7 @@ class OverlayCaptureService : Service() {
     }
 
     private fun publishIdleState(statusOverride: String? = null) {
+        val prev = LiveOverlayBus.state.value
         val state = synchronized(coordinatorLock) {
             coordinator.currentState(
                 isOverlayRunning = overlayAttached,
@@ -509,7 +534,10 @@ class OverlayCaptureService : Service() {
                 isScanning = false,
                 statusOverride = statusOverride
             )
-        }
+        }.copy(
+            hudScale = currentHudScale,
+            activeAiJudgeLabel = prev.activeAiJudgeLabel
+        )
         LiveOverlayBus.publish(state)
         mainHandler.post {
             hudHolder.render(state)
@@ -550,6 +578,14 @@ class OverlayCaptureService : Service() {
         startActivity(intent)
     }
 
+    private fun saveAndPublishHudScale(scale: Float) {
+        val clamped = scale.coerceIn(OverlayHudViewHolder.MIN_HUD_SCALE, OverlayHudViewHolder.MAX_HUD_SCALE)
+        currentHudScale = clamped
+        prefs.edit().putFloat(KEY_HUD_SCALE, clamped).apply()
+        LiveOverlayBus.update { it.copy(hudScale = clamped) }
+        clampOverlayPosition()
+    }
+
     private fun stopSelfCleanly() {
         autoLoopJob?.cancel()
         screenCaptureController.stop()
@@ -562,6 +598,7 @@ class OverlayCaptureService : Service() {
         private const val PREFS_NAME = "raceiq_overlay_prefs"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
+        private const val KEY_HUD_SCALE = "hud_scale"
 
         private const val NOTIFICATION_ID = 4109
         private const val IDLE_AUTO_POLL_MS = 3_000L
@@ -571,11 +608,40 @@ class OverlayCaptureService : Service() {
         const val ACTION_START_WITH_PROJECTION = "com.raceiq.pro.action.START_WITH_PROJECTION"
         const val ACTION_CAPTURE_NOW = "com.raceiq.pro.action.CAPTURE_NOW"
         const val ACTION_SET_AUTO_CAPTURE = "com.raceiq.pro.action.SET_AUTO_CAPTURE"
+        const val ACTION_SET_HUD_SCALE = "com.raceiq.pro.action.SET_HUD_SCALE"
         const val ACTION_STOP_SERVICE = "com.raceiq.pro.action.STOP_SERVICE"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_AUTO_CAPTURE = "extra_auto_capture"
+        const val EXTRA_HUD_SCALE = "extra_hud_scale"
+
+        fun loadPreferredHudScale(context: Context): Float {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getFloat(KEY_HUD_SCALE, 1.0f)
+                .coerceIn(OverlayHudViewHolder.MIN_HUD_SCALE, OverlayHudViewHolder.MAX_HUD_SCALE)
+        }
+
+        fun savePreferredHudScale(context: Context, scale: Float) {
+            val clamped = scale.coerceIn(OverlayHudViewHolder.MIN_HUD_SCALE, OverlayHudViewHolder.MAX_HUD_SCALE)
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putFloat(KEY_HUD_SCALE, clamped)
+                .apply()
+            LiveOverlayBus.update { it.copy(hudScale = clamped) }
+        }
+
+        fun setHudScale(context: Context, scale: Float) {
+            val clamped = scale.coerceIn(OverlayHudViewHolder.MIN_HUD_SCALE, OverlayHudViewHolder.MAX_HUD_SCALE)
+            savePreferredHudScale(context, clamped)
+            if (LiveOverlayBus.state.value.isOverlayRunning) {
+                val intent = Intent(context, OverlayCaptureService::class.java).apply {
+                    action = ACTION_SET_HUD_SCALE
+                    putExtra(EXTRA_HUD_SCALE, clamped)
+                }
+                ContextCompat.startForegroundService(context, intent)
+            }
+        }
 
         fun startOverlayOnly(context: Context) {
             val intent = Intent(context, OverlayCaptureService::class.java).apply {

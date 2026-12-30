@@ -6,7 +6,11 @@ import android.app.NotificationManager
 import android.os.Build
 import com.raceiq.pro.data.EnginePreferencesRepository
 import com.raceiq.pro.engine.RaceIQEngine
+import com.raceiq.pro.llm.LocalModelManager
+import com.raceiq.pro.llm.OnDeviceLlmJudgeRunner
+import com.raceiq.pro.llm.RemoteLlmJudgeClient
 import com.raceiq.pro.ocr.AndroidScreenshotReader
+import com.raceiq.pro.service.LiveOverlayBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,12 +33,32 @@ class RaceIQApplication : Application() {
         AndroidScreenshotReader(applicationContext)
     }
 
+    val modelManager: LocalModelManager by lazy {
+        LocalModelManager(applicationContext)
+    }
+
+    val onDeviceJudge: OnDeviceLlmJudgeRunner by lazy {
+        OnDeviceLlmJudgeRunner(applicationContext)
+    }
+
+    val remoteJudgeClient: RemoteLlmJudgeClient by lazy {
+        RemoteLlmJudgeClient(applicationContext)
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         appScope.launch {
             val saved = repository.dataFlow.first()
             engine.restore(saved.snapshot)
+        }
+        appScope.launch {
+            onDeviceJudge.state.collect { llmState ->
+                val remoteCfg = remoteJudgeClient.loadConfig()
+                val badge = llmState.loadedModelName
+                    ?: remoteCfg.takeIf { it.isConfigured }?.modelName
+                LiveOverlayBus.update { it.copy(activeAiJudgeLabel = badge) }
+            }
         }
     }
 

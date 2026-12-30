@@ -36,7 +36,9 @@ data class LiveOverlayState(
     val lastLoggedMessage: String? = null,
     val rawOcrText: String = "",
     val syncSequence: Long = 0L,
-    val lastUpdatedMillis: Long = 0L
+    val lastUpdatedMillis: Long = 0L,
+    val hudScale: Float = 1.0f,
+    val activeAiJudgeLabel: String? = null
 )
 
 /**

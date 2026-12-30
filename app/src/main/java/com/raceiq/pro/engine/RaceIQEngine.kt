@@ -2,6 +2,7 @@ package com.raceiq.pro.engine
 
 import com.raceiq.pro.intelligence.GamePsychologyAnalyzer
 import com.raceiq.pro.intelligence.StrategyPatternMiner
+import com.raceiq.pro.intelligence.SupremeJudgeArbiter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.random.Random
@@ -858,6 +859,18 @@ class RaceIQEngine(
             )
         }
 
+        val supremeJudge = SupremeJudgeArbiter.adjudicate(
+            entries = entries,
+            rankedCars = ranked,
+            knownTrack = knownTrack,
+            unknownTrackPct = unknownPctDisplay,
+            crowdFavorite = crowdFavorite,
+            bestValueCar = bestValueCar,
+            psychologyReport = psychologyReport,
+            techniques = techniques,
+            history = history
+        )
+
         return PredictionResult(
             verdict = verdict,
             primaryPick = pick,
@@ -872,7 +885,8 @@ class RaceIQEngine(
             reason = reason,
             rankedCars = ranked,
             psychologyReport = psychologyReport,
-            activeTechniques = techniques
+            activeTechniques = techniques,
+            supremeJudge = supremeJudge
         )
     }
 

@@ -94,7 +94,7 @@ class RaceAutoSessionCoordinator(
             }
             val newOngoingDetected = incomingSegSig != null && incomingSegSig != lastLearnedOngoingSignature && cooldownPassed
             val lineupReady = candidateTrack != null && hasCompleteThreeCars
-            val lineupChanged = lineupReady && lineupSignature(candidateTrack!!, parsed.cards) != lastLoggedLineupSignature
+            val lineupChanged = lineupReady && lineupSignature(candidateTrack, parsed.cards) != lastLoggedLineupSignature
 
             if (newOngoingDetected || lineupChanged || (lineupReady && lastFrameHadOutcomeBanner && cooldownPassed)) {
                 resetForNewRound()
