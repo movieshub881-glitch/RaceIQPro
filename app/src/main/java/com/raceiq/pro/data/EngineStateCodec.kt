@@ -175,7 +175,12 @@ object EngineStateCodec {
                 item.lateMoverVehicle?.name ?: "NONE",
                 item.hadBaitTrap.toString()
             ).joinToString(",")
-            listOf(
+            val hasFlowMeta = item.totalPoolMillions != null ||
+                item.first10sPoolMillions != null ||
+                item.second10sPoolMillions != null ||
+                item.lateEndPoolMillions != null ||
+                item.bettingSpeedMPerSec != null
+            val fields = mutableListOf(
                 item.id.toString(),
                 item.timestampMillis.toString(),
                 item.primaryVisibleTrack.name,
@@ -188,7 +193,17 @@ object EngineStateCodec {
                 item.hiddenTrack2?.name ?: "NONE",
                 segsEncoded,
                 metaEncoded
-            ).joinToString("|")
+            )
+            if (hasFlowMeta) {
+                fields += listOf(
+                    item.totalPoolMillions?.toString() ?: "NONE",
+                    item.first10sPoolMillions?.toString() ?: "NONE",
+                    item.second10sPoolMillions?.toString() ?: "NONE",
+                    item.lateEndPoolMillions?.toString() ?: "NONE",
+                    item.bettingSpeedMPerSec?.toString() ?: "NONE"
+                ).joinToString(",")
+            }
+            fields.joinToString("|")
         }
     }
 
@@ -199,7 +214,7 @@ object EngineStateCodec {
             .mapNotNull { line ->
                 runCatching {
                     val p = line.split("|")
-                    if (p.size !in 9..12) return@mapNotNull null
+                    if (p.size !in 9..13) return@mapNotNull null
                     val segments = if (p.size >= 11 && p[10].isNotBlank()) {
                         p[10].split(",").mapNotNull { segToken ->
                             val s = segToken.split(":", limit = 3)
@@ -234,6 +249,13 @@ object EngineStateCodec {
                     }
                     val hadTrap = meta.getOrNull(5)?.toBooleanStrictOrNull() ?: false
 
+                    val flowMeta = if (p.size >= 13 && p[12].isNotBlank()) p[12].split(",", limit = 5) else emptyList()
+                    val totalPool = flowMeta.getOrNull(0)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+                    val first10sPool = flowMeta.getOrNull(1)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+                    val second10sPool = flowMeta.getOrNull(2)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+                    val lateEndPool = flowMeta.getOrNull(3)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+                    val bettingSpeed = flowMeta.getOrNull(4)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+
                     RoundHistoryEntry(
                         id = p[0].toLong(),
                         timestampMillis = p[1].toLong(),
@@ -251,7 +273,12 @@ object EngineStateCodec {
                         mathLeader = mathLeader,
                         actualWinnerOdds = winnerOdds,
                         lateMoverVehicle = lateMover,
-                        hadBaitTrap = hadTrap
+                        hadBaitTrap = hadTrap,
+                        totalPoolMillions = totalPool,
+                        first10sPoolMillions = first10sPool,
+                        second10sPoolMillions = second10sPool,
+                        lateEndPoolMillions = lateEndPool,
+                        bettingSpeedMPerSec = bettingSpeed
                     )
                 }.getOrNull()
             }

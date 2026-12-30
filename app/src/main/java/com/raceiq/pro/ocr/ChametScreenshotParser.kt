@@ -31,6 +31,9 @@ data class ParsedScreenshotResult(
     val detectedWinner: Vehicle? = null,
     val hasOutcomeBanner: Boolean = false,
     val outcomeAnchorTopY: Int? = null,
+    val countdownSecondsRemaining: Int? = null,
+    val reportedBettors: Int? = null,
+    val reportedTotalPoolMillions: Double? = null,
     val rawText: String = "",
     val warnings: List<String> = emptyList(),
     val roadAnalysis: LiveTrackAnalysisResult = LiveTrackAnalysisResult()
@@ -56,8 +59,9 @@ data class ParsedScreenshotResult(
             val oddsTxt = card.liveOdds?.let { " ${String.format(Locale.US, "%.1f", it)}x" }.orEmpty()
             "$name$oddsTxt"
         }
+        val timerPart = countdownSecondsRemaining?.let { " • ⏱${it}s" }.orEmpty()
         val winPart = detectedWinner?.let { " | 🏆 ${it.label}" }.orEmpty()
-        return "$trackPart • $carParts$winPart"
+        return "$trackPart • $carParts$timerPart$winPart"
     }
 }
 
@@ -65,12 +69,21 @@ data class ParsedScreenshotResult(
  * Chamet Race স্ক্রিনশট এবং লাইভ ক্যাপচার ফ্রেম থেকে OCR লাইনগুলোর অবস্থান ও টেক্সট বিশ্লেষণ করে:
  * 1) দৃশ্যমান ট্র্যাক ও স্লট (Left/Middle/Right)
  * 2) ৩টি গাড়ির নাম, লাইভ অডস (5.6/3.5), এবং ডায়মন্ড পুল (12,987,007)
- * 3) রেস শেষের ফলাফল ("ATV won, Next 9 s", "YOU WIN", "YOU LOSE")
+ * 3) বেটিং কাউন্টডাউন (e.g. "1648 / 74,067,818 | 18s") ও প্লেয়ার সংখ্যা
+ * 4) রেস শেষের ফলাফল ("ATV won, Next 9 s", "YOU WIN", "YOU LOSE")
  */
 object ChametScreenshotParser {
 
     private val oddsRegex = Regex("""(\d+(?:\.\d+)?|-)\s*/\s*(\d+(?:\.\d+)?)""")
     private val poolRegex = Regex("""\b(\d{1,3}(?:,\d{3})+|\d{5,})\b""")
+    private val headerTelemetryRegex = Regex(
+        """\b(\d{1,5})\s*/\s*(\d{1,3}(?:,\d{3})+|\d{4,})\s*[|lI:]?\s*(\d{1,2})\s*s\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val countdownRegex = Regex(
+        """(?<!next\s)\b(?:00\s*:\s*(\d{2})|(\d{1,2})\s*s)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val winnerLineRegex = Regex(
         """\b(?:won|wins?|winner|champion|victory|1st)\b""",
         RegexOption.IGNORE_CASE
@@ -112,10 +125,13 @@ object ChametScreenshotParser {
         val warnings = mutableListOf<String>()
         val rawText = lines.joinToString("\n") { it.text }
 
-        // ০. রেস শেষের উইনার / আউটকাম ব্যানার শনাক্ত করা ("ATV won, Next 9 s", "YOU WIN", ইত্যাদি)
+        // ০. রেস শেষের উইনার / আউটকাম ব্যানার + বেটিং কাউন্টডাউন / হেডার টেলিমেট্রি শনাক্ত করা
         var detectedWinner: Vehicle? = null
         var hasOutcomeBanner = false
         var outcomeAnchorTopY: Int? = null
+        var countdownSec: Int? = null
+        var reportedBettors: Int? = null
+        var reportedTotalPoolM: Double? = null
 
         for (line in lines) {
             val normalizedText = joinedWonRegex.replace(line.text) { "${it.groupValues[1]} ${it.groupValues[2]}" }
@@ -128,11 +144,23 @@ object ChametScreenshotParser {
                     outcomeAnchorTopY = topInt
                 }
             }
-            if (hasWonKeyword) {
+            if (hasWonKeyword && detectedWinner == null) {
                 val winVehicle = matchVehicle(normalizedText)
                 if (winVehicle != null) {
                     detectedWinner = winVehicle
-                    break
+                }
+            }
+            if (!hasWonKeyword && !hasOutcome) {
+                val hm = headerTelemetryRegex.find(line.text)
+                if (hm != null) {
+                    reportedBettors = hm.groupValues[1].toIntOrNull()
+                    reportedTotalPoolM = hm.groupValues[2].replace(",", "").toDoubleOrNull()?.div(1_000_000.0)
+                    val sec = hm.groupValues[3].toIntOrNull()
+                    if (sec != null && sec in 0..60) countdownSec = sec
+                } else if (countdownSec == null && line.centerY < h * 0.65f && !oddsRegex.containsMatchIn(line.text)) {
+                    val cm = countdownRegex.find(line.text)
+                    val sec = cm?.let { (it.groupValues[1].ifBlank { it.groupValues[2] }).toIntOrNull() }
+                    if (sec != null && sec in 0..60) countdownSec = sec
                 }
             }
         }
@@ -213,6 +241,9 @@ object ChametScreenshotParser {
             detectedWinner = detectedWinner,
             hasOutcomeBanner = hasOutcomeBanner,
             outcomeAnchorTopY = outcomeAnchorTopY,
+            countdownSecondsRemaining = countdownSec,
+            reportedBettors = reportedBettors,
+            reportedTotalPoolMillions = reportedTotalPoolM,
             rawText = rawText,
             warnings = warnings
         )

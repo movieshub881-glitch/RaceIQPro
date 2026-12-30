@@ -118,8 +118,8 @@ object AiModelCatalog {
 
     const val SUPREME_JUDGE_SYSTEM_PROMPT =
         "You are the Supreme Judge (সর্বোচ্চ বিচারক) of Chamet Race analytics. " +
-            "Observe all physics speeds, unknown track percentages, human crowd psychology traps, empirical historical rules, and specialist votes. " +
-            "Test for crowd anchoring bait traps vs genuine math value. Respond strictly with ONE compact JSON object."
+            "Observe ALL game data: physics speeds, unknown track percentages, live 0-10s vs 10-20s vs closing betting diamond velocity (M/s) and acceleration, previous round comparison, human crowd psychology traps, empirical historical rules, and specialist court votes. " +
+            "Cross-examine crowd anchoring bait traps vs smart-money flow & math value. Explain exact causes. Respond strictly with ONE compact JSON object."
 
     fun buildCaseDossierPrompt(
         result: PredictionResult,
@@ -139,6 +139,27 @@ object AiModelCatalog {
                 "  ${idx + 1}. ${car.vehicle.label} | AvgSpd=${fmt0(car.expectedSpeed)} | MathWin=${fmt1(car.mathWinProbabilityPct)}% | Blended=${fmt1(car.winProbabilityPct)}% | Odds=$oddsStr | Pool=$poolStr | EV=$evStr"
             )
         }
+        result.bettingTimeline?.let { flow ->
+            val remStr = flow.countdownSecondsRemaining?.let { ", CountdownRem=${it}s" }.orEmpty()
+            val bettorStr = flow.reportedBettors?.let { ", Bettors=$it" }.orEmpty()
+            sb.appendLine(
+                "- Betting Flow Timeline (${fmt1(flow.elapsedSeconds)}s elapsed$remStr$bettorStr): " +
+                    "0-10s=${fmt2(flow.first10sTotalM)}M (${fmt0(flow.first10sShareOfFinalPct)}%, ${fmt2(flow.first10sSpeedMPerSec)} M/s) | " +
+                    "10-20s=+${fmt2(flow.second10sTotalM)}M (${fmt0(flow.second10sShareOfFinalPct)}%, ${fmt2(flow.second10sSpeedMPerSec)} M/s) | " +
+                    "20s+End=+${fmt2(flow.lateEndTotalM)}M | EndTotal=${fmt2(flow.endTotalPoolM)}M | " +
+                    "OverallSpd=${fmt2(flow.overallSpeedMPerSec)} M/s, Peak=${fmt2(flow.peakBurstSpeedMPerSec)} M/s | Trend=${flow.velocityTrendLabel}"
+            )
+            if (flow.perVehicleFlows.isNotEmpty()) {
+                sb.appendLine(
+                    "- Per-Car Money Curve: " + flow.perVehicleFlows.joinToString("; ") { vf ->
+                        "${vf.vehicle.label}: 0-10s=${fmt2(vf.first10sDiamondsM)}M, 10-20s=+${fmt2(vf.second10sDiamondsM)}M, End=${fmt2(vf.finalTotalDiamondsM)}M (${fmt0(vf.finalSharePct)}%, Accel=${fmt2(vf.accelerationRatio)}x, ${vf.flowPatternLabel})"
+                    }
+                )
+            }
+            flow.previousComparison?.let { prev ->
+                sb.appendLine("- Previous Bet Comparison: ${prev.comparisonSummary}")
+            }
+        }
         result.psychologyReport?.let { psych ->
             sb.appendLine("- Crowd Psychology: Regime=${psych.regimeLabel}, Irrationality=${psych.crowdIrrationalityScore}/100, Fav=${psych.crowdFavorite?.label ?: "None"}, LateSmart=${psych.lateSmartMoneyVehicle?.label ?: "None"}")
             if (psych.signals.isNotEmpty()) {
@@ -150,13 +171,14 @@ object AiModelCatalog {
             sb.appendLine("- Pattern Rules: " + activeRules.joinToString("; ") { "${it.id}[${it.status.name}:${it.evidenceHits}/${it.evidenceTrials}->${it.favoredVehicle?.label ?: "-"}]" })
         }
         result.supremeJudge?.let { judge ->
-            sb.appendLine("- 4-Model Court Preliminary: Pick=${judge.finalPick?.label ?: "SKIP"}, Align=${judge.alignment.name}, Consensus=${fmt0(judge.consensusScorePct)}%")
+            sb.appendLine("- ${judge.specialistVotes.size}-Model Court Preliminary: Pick=${judge.finalPick?.label ?: "SKIP"}, Align=${judge.alignment.name}, Consensus=${fmt0(judge.consensusScorePct)}%")
             sb.appendLine("- Votes: ${judge.crossExaminationSummary}")
         }
         val recentSlice = history.take(5)
         if (recentSlice.isNotEmpty()) {
             sb.appendLine("- Last ${recentSlice.size} Outcomes: " + recentSlice.joinToString(", ") {
-                "${it.primaryVisibleTrack.label}->${it.actualWinner.label}${if (it.hadBaitTrap) "(trap)" else ""}"
+                val pTag = it.totalPoolMillions?.let { p -> "(${fmt1(p)}M)" }.orEmpty()
+                "${it.primaryVisibleTrack.label}->${it.actualWinner.label}$pTag${if (it.hadBaitTrap) "(trap)" else ""}"
             })
         }
         sb.appendLine()

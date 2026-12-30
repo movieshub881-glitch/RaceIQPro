@@ -1,5 +1,6 @@
 package com.raceiq.pro.engine
 
+import com.raceiq.pro.intelligence.BettingTimelineAnalyzer
 import com.raceiq.pro.intelligence.GamePsychologyAnalyzer
 import com.raceiq.pro.intelligence.StrategyPatternMiner
 import com.raceiq.pro.intelligence.SupremeJudgeArbiter
@@ -500,7 +501,8 @@ class RaceIQEngine(
         maxKnownFraction: Double = CHAMET_MAX_KNOWN_FRACTION,
         knownSlot: TrackSlot? = null,
         history: List<RoundHistoryEntry> = emptyList(),
-        poolDynamics: List<PoolDynamicsEntry> = emptyList()
+        poolDynamics: List<PoolDynamicsEntry> = emptyList(),
+        bettingSamples: List<BettingPoolSample> = emptyList()
     ): PredictionResult {
         validateEntriesAndSimulations(entries, simulations)
         require(minKnownFraction > 0.0 && maxKnownFraction <= 0.90 && minKnownFraction <= maxKnownFraction) {
@@ -573,7 +575,8 @@ class RaceIQEngine(
             speedSums = speedSums,
             knownTrack = knownTrack,
             history = history,
-            poolDynamics = poolDynamics
+            poolDynamics = poolDynamics,
+            bettingSamples = bettingSamples
         )
     }
 
@@ -582,7 +585,8 @@ class RaceIQEngine(
         visibleSegments: Map<TrackType, Double>,
         simulations: Int = 1000,
         history: List<RoundHistoryEntry> = emptyList(),
-        poolDynamics: List<PoolDynamicsEntry> = emptyList()
+        poolDynamics: List<PoolDynamicsEntry> = emptyList(),
+        bettingSamples: List<BettingPoolSample> = emptyList()
     ): PredictionResult {
         validateEntriesAndSimulations(entries, simulations)
 
@@ -650,7 +654,8 @@ class RaceIQEngine(
             speedSums = speedSums,
             knownTrack = primaryVisible,
             history = history,
-            poolDynamics = poolDynamics
+            poolDynamics = poolDynamics,
+            bettingSamples = bettingSamples
         )
     }
 
@@ -706,7 +711,8 @@ class RaceIQEngine(
         speedSums: Map<Vehicle, Double>,
         knownTrack: TrackType? = null,
         history: List<RoundHistoryEntry> = emptyList(),
-        poolDynamics: List<PoolDynamicsEntry> = emptyList()
+        poolDynamics: List<PoolDynamicsEntry> = emptyList(),
+        bettingSamples: List<BettingPoolSample> = emptyList()
     ): PredictionResult {
         val impliedProbsByVehicle = computeImpliedMarketProbs(entries)
         val hasMarketSignals = impliedProbsByVehicle.size == entries.size
@@ -859,6 +865,14 @@ class RaceIQEngine(
             )
         }
 
+        val bettingTimeline = BettingTimelineAnalyzer.analyze(
+            entries = entries,
+            samples = bettingSamples,
+            poolDynamics = poolDynamics,
+            history = history,
+            knownTrack = knownTrack
+        )
+
         val supremeJudge = SupremeJudgeArbiter.adjudicate(
             entries = entries,
             rankedCars = ranked,
@@ -868,7 +882,8 @@ class RaceIQEngine(
             bestValueCar = bestValueCar,
             psychologyReport = psychologyReport,
             techniques = techniques,
-            history = history
+            history = history,
+            bettingTimeline = bettingTimeline
         )
 
         return PredictionResult(
@@ -886,6 +901,7 @@ class RaceIQEngine(
             rankedCars = ranked,
             psychologyReport = psychologyReport,
             activeTechniques = techniques,
+            bettingTimeline = bettingTimeline,
             supremeJudge = supremeJudge
         )
     }

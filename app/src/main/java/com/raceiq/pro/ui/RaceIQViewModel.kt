@@ -7,7 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.raceiq.pro.data.EnginePreferencesRepository
 import com.raceiq.pro.data.EngineStorage
 import com.raceiq.pro.engine.AnalyzedRoadSegment
+import com.raceiq.pro.engine.BettingPoolSample
 import com.raceiq.pro.engine.EngineSnapshot
+import com.raceiq.pro.engine.PoolDynamicsEntry
 import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.RaceEntry
@@ -47,7 +49,9 @@ import kotlin.math.roundToInt
 data class VehicleSlotUi(
     val vehicle: Vehicle,
     val oddsText: String = "",
-    val poolText: String = ""
+    val poolText: String = "",
+    val first10sPoolText: String = "",
+    val second10sPoolText: String = ""
 )
 
 data class RaceIQUiState(
@@ -61,6 +65,8 @@ data class RaceIQUiState(
         VehicleSlotUi(Vehicle.SUV),
         VehicleSlotUi(Vehicle.MONSTER_TRUCK)
     ),
+    val manualTimelineEnabled: Boolean = false,
+    val bettingDurationSecondsText: String = "25",
     val trackPercents: Map<TrackType, Int> = mapOf(
         TrackType.EXPRESSWAY to 20
     ),
@@ -236,6 +242,35 @@ class RaceIQViewModel(
         _uiState.update { state ->
             val updated = state.slots.toMutableList()
             updated[slotIndex] = updated[slotIndex].copy(poolText = filtered)
+            state.copy(slots = updated, inputError = null)
+        }
+    }
+
+    fun setManualTimelineEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(manualTimelineEnabled = enabled, inputError = null) }
+    }
+
+    fun updateBettingDuration(rawText: String) {
+        val digits = rawText.filter { it.isDigit() }.take(2)
+        _uiState.update { it.copy(bettingDurationSecondsText = digits, inputError = null) }
+    }
+
+    fun updateFirst10sPool(slotIndex: Int, rawText: String) {
+        if (slotIndex !in 0..2) return
+        val filtered = filterDecimalInput(rawText)
+        _uiState.update { state ->
+            val updated = state.slots.toMutableList()
+            updated[slotIndex] = updated[slotIndex].copy(first10sPoolText = filtered)
+            state.copy(slots = updated, inputError = null)
+        }
+    }
+
+    fun updateSecond10sPool(slotIndex: Int, rawText: String) {
+        if (slotIndex !in 0..2) return
+        val filtered = filterDecimalInput(rawText)
+        _uiState.update { state ->
+            val updated = state.slots.toMutableList()
+            updated[slotIndex] = updated[slotIndex].copy(second10sPoolText = filtered)
             state.copy(slots = updated, inputError = null)
         }
     }
@@ -497,6 +532,73 @@ class RaceIQViewModel(
             parsedEntries += RaceEntry(vehicle = slot.vehicle, odds = odds, poolMillions = pool)
         }
 
+        val durationSec = snapshotState.bettingDurationSecondsText.toIntOrNull()?.coerceIn(20, 60) ?: 25
+        val useManualTimeline = snapshotState.manualTimelineEnabled && snapshotState.slots.any {
+            it.first10sPoolText.isNotBlank() || it.second10sPoolText.isNotBlank()
+        }
+
+        val resolvedEntries: List<RaceEntry>
+        val resolvedSamples: List<BettingPoolSample>
+        val resolvedDynamics: List<PoolDynamicsEntry>
+
+        if (useManualTimeline) {
+            val f10Map = mutableMapOf<Vehicle, Double>()
+            val s10CumMap = mutableMapOf<Vehicle, Double>()
+            val endMap = mutableMapOf<Vehicle, Double>()
+            val oddsMap = mutableMapOf<Vehicle, Double>()
+            val updatedEntries = mutableListOf<RaceEntry>()
+
+            for (entry in parsedEntries) {
+                val slotUi = snapshotState.slots.first { it.vehicle == entry.vehicle }
+                val f10 = (slotUi.first10sPoolText.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
+                val s10Add = (slotUi.second10sPoolText.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0)
+                val cum20 = f10 + s10Add
+                val endTotal = (entry.poolMillions ?: cum20).coerceAtLeast(cum20)
+                f10Map[entry.vehicle] = f10
+                s10CumMap[entry.vehicle] = cum20
+                endMap[entry.vehicle] = endTotal
+                entry.odds?.let { oddsMap[entry.vehicle] = it }
+                updatedEntries += entry.copy(poolMillions = endTotal.takeIf { it > 0.0 } ?: entry.poolMillions)
+            }
+            resolvedEntries = updatedEntries
+            resolvedSamples = listOf(
+                BettingPoolSample(timestampMillis = 0L, poolsMillions = parsedEntries.associate { it.vehicle to 0.0 }, oddsByVehicle = oddsMap),
+                BettingPoolSample(timestampMillis = 10_000L, poolsMillions = f10Map, oddsByVehicle = oddsMap),
+                BettingPoolSample(timestampMillis = 20_000L, poolsMillions = s10CumMap, oddsByVehicle = oddsMap),
+                BettingPoolSample(timestampMillis = durationSec * 1000L, countdownSec = 0, poolsMillions = endMap, oddsByVehicle = oddsMap)
+            )
+            val totalDeltaAfter10s = resolvedEntries.sumOf { e ->
+                ((endMap[e.vehicle] ?: 0.0) - (f10Map[e.vehicle] ?: 0.0)).coerceAtLeast(0.0)
+            }
+            resolvedDynamics = resolvedEntries.map { e ->
+                val f10 = f10Map[e.vehicle] ?: 0.0
+                val endP = endMap[e.vehicle] ?: 0.0
+                val inflow = if (totalDeltaAfter10s > 0.0) {
+                    (((endP - f10).coerceAtLeast(0.0)) / totalDeltaAfter10s) * 100.0
+                } else {
+                    null
+                }
+                PoolDynamicsEntry(
+                    vehicle = e.vehicle,
+                    initialOdds = e.odds,
+                    currentOdds = e.odds,
+                    initialPoolMillions = f10.takeIf { it > 0.0 },
+                    currentPoolMillions = endP.takeIf { it > 0.0 },
+                    inflowSharePct = inflow
+                )
+            }
+        } else {
+            resolvedEntries = parsedEntries
+            val liveVehicles = snapshotState.liveOverlay.bettingSamples.lastOrNull()?.poolsMillions?.keys ?: emptySet()
+            val slotVehicles = parsedEntries.map { it.vehicle }.toSet()
+            resolvedSamples = if (liveVehicles == slotVehicles && slotVehicles.size == 3) {
+                snapshotState.liveOverlay.bettingSamples
+            } else {
+                emptyList()
+            }
+            resolvedDynamics = emptyList()
+        }
+
         val sims = snapshotState.simulationCount
         val mode = snapshotState.inputMode
         val knownTrack = snapshotState.chametKnownTrack
@@ -510,17 +612,21 @@ class RaceIQViewModel(
             val result = withContext(computeDispatcher) {
                 when (mode) {
                     PredictionInputMode.CHAMET_3_SLOT -> engine.predictChamet3Slot(
-                        entries = parsedEntries,
+                        entries = resolvedEntries,
                         knownTrack = knownTrack,
                         simulations = sims,
                         knownSlot = snapshotState.chametKnownSlot,
-                        history = currentHistory
+                        history = currentHistory,
+                        poolDynamics = resolvedDynamics,
+                        bettingSamples = resolvedSamples
                     )
                     PredictionInputMode.CUSTOM_SEGMENTS -> engine.predict(
-                        entries = parsedEntries,
+                        entries = resolvedEntries,
                         visibleSegments = visibleFractions,
                         simulations = sims,
-                        history = currentHistory
+                        history = currentHistory,
+                        poolDynamics = resolvedDynamics,
+                        bettingSamples = resolvedSamples
                     )
                 }
             }
@@ -593,7 +699,9 @@ class RaceIQViewModel(
 
         val updatedSnapshot = engine.snapshot()
         val psych = prediction.psychologyReport
+        val timeline = prediction.bettingTimeline
         val winnerOdds = state.slots.firstOrNull { it.vehicle == winner }?.oddsText?.toDoubleOrNull()
+        val fallbackPoolTotal = state.slots.mapNotNull { it.poolText.toDoubleOrNull() }.takeIf { it.isNotEmpty() }?.sum()
         val newEntry = RoundHistoryEntry(
             id = System.nanoTime(),
             timestampMillis = System.currentTimeMillis(),
@@ -611,7 +719,12 @@ class RaceIQViewModel(
             mathLeader = prediction.mathLeader,
             actualWinnerOdds = winnerOdds,
             lateMoverVehicle = psych?.lateSmartMoneyVehicle,
-            hadBaitTrap = psych?.signals?.any { it.type == com.raceiq.pro.engine.PsychologySignalType.ANCHORING_BAIT_TRAP } == true
+            hadBaitTrap = psych?.signals?.any { it.type == com.raceiq.pro.engine.PsychologySignalType.ANCHORING_BAIT_TRAP } == true,
+            totalPoolMillions = timeline?.endTotalPoolM?.takeIf { it > 0.0 } ?: fallbackPoolTotal,
+            first10sPoolMillions = timeline?.takeIf { it.hasMultiSecondSamples }?.first10sTotalM,
+            second10sPoolMillions = timeline?.takeIf { it.hasMultiSecondSamples }?.second10sTotalM,
+            lateEndPoolMillions = timeline?.takeIf { it.hasMultiSecondSamples }?.lateEndTotalM,
+            bettingSpeedMPerSec = timeline?.takeIf { it.hasMultiSecondSamples }?.overallSpeedMPerSec
         )
         val updatedHistory = (listOf(newEntry) + state.history)
             .take(EnginePreferencesRepository.MAX_HISTORY_ITEMS)

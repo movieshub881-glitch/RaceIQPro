@@ -1,5 +1,6 @@
 package com.raceiq.pro.intelligence
 
+import com.raceiq.pro.engine.BettingTimelineReport
 import com.raceiq.pro.engine.CarPrediction
 import com.raceiq.pro.engine.DiscoveredTechnique
 import com.raceiq.pro.engine.JudgeAlignment
@@ -18,9 +19,9 @@ import kotlin.math.abs
 
 /**
  * সর্বোচ্চ বিচারক (Supreme Judge Meta-Arbiter):
- * ৪টি স্বাধীন স্পেশালিস্ট মডেল (ফিজিক্স/মন্টে-কার্লো, মার্কেট EV, হিউম্যান সাইকোলজি,
- * এবং অটোনোমাস ইমপিরিক্যাল প্যাটার্ন)-কে পর্যবেক্ষণ, পরীক্ষণ ও ক্রস-এক্সামিনেশন করে
- * চূড়ান্ত সিদ্ধান্ত (Final Verdict) ও স্টেক পরামর্শ প্রদান করে।
+ * ৫টি স্বাধীন স্পেশালিস্ট মডেল (ফিজিক্স/মন্টে-কার্লো, মার্কেট EV, হিউম্যান সাইকোলজি,
+ * অটোনোমাস ইমপিরিক্যাল প্যাটার্ন, এবং বেটিং স্পিড ও ডায়মন্ড ফ্লো / পূর্বের তুলনা)-কে
+ * পর্যবেক্ষণ, পরীক্ষণ ও ক্রস-এক্সামিনেশন করে চূড়ান্ত সিদ্ধান্ত (Final Verdict) দেয়।
  */
 object SupremeJudgeArbiter {
 
@@ -33,14 +34,15 @@ object SupremeJudgeArbiter {
         bestValueCar: CarPrediction?,
         psychologyReport: PsychologyReport,
         techniques: List<DiscoveredTechnique>,
-        history: List<RoundHistoryEntry>
+        history: List<RoundHistoryEntry>,
+        bettingTimeline: BettingTimelineReport? = null
     ): SupremeJudgeVerdict {
         val mathRanked = rankedCars.sortedByDescending { it.mathWinProbabilityPct }
         val mathLeader = mathRanked.first()
         val mathSecond = mathRanked.getOrNull(1)
         val mathLeadGap = mathSecond?.let { mathLeader.mathWinProbabilityPct - it.mathWinProbabilityPct } ?: 100.0
 
-        // ১. ইতিহাস থেকে ৪ স্পেশালিস্টের অনলাইন নির্ভরযোগ্যতা (Dynamic Reliability Calibration)
+        // ১. ইতিহাস থেকে স্পেশালিস্টদের অনলাইন নির্ভরযোগ্যতা (Dynamic Reliability Calibration)
         val physTrials = history.count { it.mathLeader != null }
         val physHits = history.count { it.mathLeader != null && it.actualWinner == it.mathLeader }
         val physAcc = if (physTrials >= 3) physHits.toDouble() / physTrials else 0.56
@@ -61,6 +63,10 @@ object SupremeJudgeArbiter {
             0.48
         }
 
+        val flowTimeline = bettingTimeline?.takeIf {
+            it.hasMultiSecondSamples || it.previousComparison != null
+        }
+
         val baitPenaltyOnCrowd = if (psychologyReport.crowdIrrationalityScore >= 40) 0.60 else 1.0
         val wPhysicsRaw = (0.34 + (physAcc - 0.50) * 0.25).coerceIn(0.24, 0.46)
         val wMarketRaw = ((0.20 + (mktAcc - 0.40) * 0.20) * baitPenaltyOnCrowd).coerceIn(0.10, 0.30)
@@ -68,12 +74,19 @@ object SupremeJudgeArbiter {
             .coerceIn(0.18, 0.38)
         val wPatternRaw = (0.20 + (patternAcc - 0.45) * 0.24 + activeApplicable.size * 0.03)
             .coerceIn(0.14, 0.34)
-        val wSum = (wPhysicsRaw + wMarketRaw + wPsychRaw + wPatternRaw).coerceAtLeast(1e-6)
+        val wFlowRaw = if (flowTimeline != null) {
+            val flowBoost = if (flowTimeline.smartMoneyFlowVehicle != null || flowTimeline.earlyTrapVehicle != null) 0.06 else 0.0
+            (0.20 + flowBoost).coerceIn(0.15, 0.28)
+        } else {
+            0.0
+        }
+        val wSum = (wPhysicsRaw + wMarketRaw + wPsychRaw + wPatternRaw + wFlowRaw).coerceAtLeast(1e-6)
 
         val wPhysics = (wPhysicsRaw / wSum) * 100.0
         val wMarket = (wMarketRaw / wSum) * 100.0
         val wPsych = (wPsychRaw / wSum) * 100.0
         val wPattern = (wPatternRaw / wSum) * 100.0
+        val wFlow = (wFlowRaw / wSum) * 100.0
 
         // ২. ৪টি স্পেশালিস্ট মডেলের স্বাধীন ভোট সংগ্রহ
         val votePhysics = SpecialistVote(
@@ -175,7 +188,53 @@ object SupremeJudgeArbiter {
             }
         )
 
-        val votes = listOf(votePhysics, voteMarket, votePsych, votePattern)
+        val voteFlow = if (flowTimeline != null) {
+            val prevComp = flowTimeline.previousComparison
+            val flowTarget: Vehicle?
+            val flowConf: Double
+            val flowRationale: String
+            when {
+                flowTimeline.smartMoneyFlowVehicle != null -> {
+                    flowTarget = flowTimeline.smartMoneyFlowVehicle
+                    flowConf = 74.0
+                    val vf = flowTimeline.perVehicleFlows.firstOrNull { it.vehicle == flowTarget }
+                    val accelTxt = vf?.let { "${fmt2(it.accelerationRatio)}x গতি বৃদ্ধি" } ?: "স্পিড সার্জ"
+                    flowRationale = "প্রথম ১০সে. (${fmt1(flowTimeline.first10sTotalM)}M)-এর পর দ্বিতীয় ১০সে. (${fmt1(flowTimeline.second10sTotalM)}M)-এ ${flowTarget.label}-এ $accelTxt ও স্মার্ট-মানি প্রবাহ।"
+                }
+                flowTimeline.earlyTrapVehicle != null && unknownTrackPct >= 40.0 -> {
+                    val alt = rankedCars.firstOrNull { it.vehicle != flowTimeline.earlyTrapVehicle }?.vehicle
+                    flowTarget = alt ?: mathLeader.vehicle
+                    flowConf = 68.0
+                    flowRationale = "প্রথম ১০সে.-এ ${flowTimeline.earlyTrapVehicle.label}-এ অতি-দ্রুত ভিড় জমে পরে গতি পড়ে গেছে; ${flowTarget.label} তুলনামূলক নিরাপদ।"
+                }
+                prevComp?.lastRoundCrowdFavWon == false && prevComp.lastRoundCrowdFav == crowdFavorite && crowdFavorite != mathLeader.vehicle -> {
+                    flowTarget = mathLeader.vehicle
+                    flowConf = 70.0
+                    flowRationale = "পূর্বের রাউন্ডেও ক্রাউড ফেভ ${crowdFavorite?.label} ট্র্যাপে হেরেছে — এবার মোট ${fmt1(flowTimeline.endTotalPoolM)}M পুলের বিপরীতে ${mathLeader.vehicle.label} এগিয়ে।"
+                }
+                crowdConfirmedByKnownMath -> {
+                    flowTarget = mathLeader.vehicle
+                    flowConf = mathLeader.mathWinProbabilityPct.coerceIn(65.0, 90.0)
+                    flowRationale = "বেটিং স্পিড ${fmt2(flowTimeline.overallSpeedMPerSec)} M/s ও ডায়মন্ড প্রবাহ জানা ট্র্যাকের লিডার ${mathLeader.vehicle.label}-কে সমর্থন করছে।"
+                }
+                else -> {
+                    flowTarget = bestValueCar?.vehicle ?: mathLeader.vehicle
+                    flowConf = rankedCars.first().winProbabilityPct.coerceIn(45.0, 76.0)
+                    flowRationale = "${flowTimeline.howTotalFormedSummary} ${prevComp?.comparisonSummary.orEmpty()}".trim()
+                }
+            }
+            SpecialistVote(
+                modelName = "বেটিং স্পিড ও পূর্বের তুলনা",
+                favoredVehicle = flowTarget,
+                confidencePct = flowConf,
+                reliabilityWeightPct = wFlow,
+                rationale = flowRationale
+            )
+        } else {
+            null
+        }
+
+        val votes = listOfNotNull(votePhysics, voteMarket, votePsych, votePattern, voteFlow)
 
         // ৩. সমন্বিত কোর্ট স্কোরিং (Cross-Examination Matrix)
         val courtScores = entries.associate { it.vehicle to 0.0 }.toMutableMap()
@@ -215,6 +274,7 @@ object SupremeJudgeArbiter {
         val lacksIndependentEdge = (bestValueCar == null || (bestValueCar.expectedValue ?: 0.0) < 1.15) &&
             activeApplicable.isEmpty() &&
             psychologyReport.lateSmartMoneyVehicle == null &&
+            bettingTimeline?.smartMoneyFlowVehicle == null &&
             !hasAnchoringTrap
 
         val isHighVarianceSkip = unknownTrackPct >= 45.0 && (
@@ -247,7 +307,7 @@ object SupremeJudgeArbiter {
                     "আপসেট ভ্যালু স্টেক (০.৫x স্টেক)"
                 }
             }
-            votesOnTop == 4 && judgeLeadGap >= 10.0 -> {
+            votesOnTop == votes.size && judgeLeadGap >= 10.0 -> {
                 alignment = JudgeAlignment.UNANIMOUS
                 finalVerdict = VerdictType.HIGH_CONFIDENCE
                 finalPick = judgeTop.first
@@ -291,6 +351,16 @@ object SupremeJudgeArbiter {
             } else {
                 append("পুল বা অডস ডেটা সীমিত থাকায় ফিজিক্স স্পিড ম্যাথই প্রধান ভরসা।")
             }
+            if (bettingTimeline != null) {
+                if (bettingTimeline.hasMultiSecondSamples) {
+                    append(" বেটিং প্রবাহ: ১ম ১০সে. ${fmt1(bettingTimeline.first10sTotalM)}M (${fmt2(bettingTimeline.first10sSpeedMPerSec)} M/s) → ২য় ১০সে. +${fmt1(bettingTimeline.second10sTotalM)}M (${fmt2(bettingTimeline.second10sSpeedMPerSec)} M/s) → মোট ${fmt1(bettingTimeline.endTotalPoolM)}M।")
+                } else if (bettingTimeline.endTotalPoolM > 0.0) {
+                    append(" মোট ডায়মন্ড পুল ${fmt1(bettingTimeline.endTotalPoolM)}M।")
+                }
+                bettingTimeline.previousComparison?.let { prev ->
+                    append(" ${prev.comparisonSummary}")
+                }
+            }
         }
 
         val crossSummary = votes.joinToString(" | ") { v ->
@@ -298,15 +368,21 @@ object SupremeJudgeArbiter {
             "$shortName→${v.favoredVehicle?.label ?: "-"}(${fmt0(v.confidencePct)}%)"
         } + " • কনসেনসাস ${fmt0(consensusScore)}%"
 
+        val flowTailReason = if (bettingTimeline != null && bettingTimeline.hasMultiSecondSamples) {
+            " বেটিং স্পিড ও ডায়মন্ড: ${bettingTimeline.velocityTrendLabel} (শেষ মোট ${fmt1(bettingTimeline.endTotalPoolM)}M)।"
+        } else {
+            bettingTimeline?.previousComparison?.comparisonSummary?.let { " তুলনা: $it।" }.orEmpty()
+        }
+
         val deepSummary = when (alignment) {
             JudgeAlignment.TRAP_VETO ->
-                "ক্রাউড ভিজ্যুয়াল ট্র্যাপে (${crowdFavorite?.label}) আটকা পড়েছে; ফিজিক্স ও সাইকোলজি/স্মার্ট-মানি বিচারে ${judgeTop.first.label} (${fmt1(judgeTop.second)}% কোর্ট স্কোর) প্রকৃত জয়ী প্রার্থী।"
+                "ক্রাউড ভিজ্যুয়াল ট্র্যাপে (${crowdFavorite?.label}) আটকা পড়েছে; ফিজিক্স, সাইকোলজি ও বেটিং ফ্লো বিচারে ${judgeTop.first.label} (${fmt1(judgeTop.second)}% কোর্ট স্কোর) প্রকৃত জয়ী প্রার্থী।$flowTailReason"
             JudgeAlignment.HIGH_VARIANCE_SKIP ->
-                "অজানা ট্র্যাক (${fmt0(unknownTrackPct)}%) ও স্পেশালিস্টদের মতভেদের কারণে জয়ের মার্জিন মাত্র ${fmt1(judgeLeadGap)}% — তাই অযথা ঝুঁকি এড়িয়ে স্কিপ করাই বুদ্ধিমানের।"
+                "অজানা ট্র্যাক (${fmt0(unknownTrackPct)}%) ও স্পেশালিস্টদের মতভেদের কারণে জয়ের মার্জিন মাত্র ${fmt1(judgeLeadGap)}% — তাই অযথা ঝুঁকি এড়িয়ে স্কিপ করাই বুদ্ধিমানের।$flowTailReason"
             JudgeAlignment.UNANIMOUS ->
-                "৪টি স্পেশালিস্ট মডেলই ${judgeTop.first.label}-এর পক্ষে একমত (লিড +${fmt1(judgeLeadGap)}%); ফিজিক্স, EV এবং প্যাটার্ন সবই সামঞ্জস্যপূর্ণ।"
+                "${votes.size}টি স্পেশালিস্ট মডেলই ${judgeTop.first.label}-এর পক্ষে একমত (লিড +${fmt1(judgeLeadGap)}%); ফিজিক্স, EV, বেটিং ফ্লো ও প্যাটার্ন সবই সামঞ্জস্যপূর্ণ।$flowTailReason"
             JudgeAlignment.CONFLICT_RESOLVED ->
-                "আংশিক মতভেদ বিশ্লেষণ ও ইমপিরিক্যাল নির্ভরযোগ্যতা ওয়েট (${fmt0(wPhysics)}% ফিজিক্স / ${fmt0(wPsych)}% সাইকোলজি) প্রয়োগ করে ${judgeTop.first.label}-কে চূড়ান্ত এগিয়ে রাখা হয়েছে।"
+                "আংশিক মতভেদ বিশ্লেষণ ও ইমপিরিক্যাল নির্ভরযোগ্যতা ওয়েট (${fmt0(wPhysics)}% ফিজিক্স / ${fmt0(wPsych)}% সাইকোলজি) প্রয়োগ করে ${judgeTop.first.label}-কে চূড়ান্ত এগিয়ে রাখা হয়েছে।$flowTailReason"
         }
 
         return SupremeJudgeVerdict(

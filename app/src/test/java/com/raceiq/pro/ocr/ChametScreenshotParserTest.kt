@@ -133,4 +133,26 @@ class ChametScreenshotParserTest {
         assertEquals(445, parsed.outcomeAnchorTopY)
         assertEquals(null, parsed.detectedWinner)
     }
+
+    @Test
+    fun extractsBettingCountdownBettorCountAndIgnoresNextRoundBanner() {
+        val lines = listOf(
+            OcrTextLine("1648 / 74,067,818 | 18s", centerX = 280f, centerY = 850f),
+            OcrTextLine("Expressway >", centerX = 140f, centerY = 920f),
+            OcrTextLine("1.4/4.7", centerX = 85f, centerY = 1090f),
+            OcrTextLine("Supercar", centerX = 140f, centerY = 1265f),
+            OcrTextLine("38,794,868", centerX = 140f, centerY = 1295f)
+        )
+        val parsed = ChametScreenshotParser.parse(720, 1600, lines)
+        assertEquals(18, parsed.countdownSecondsRemaining)
+        assertEquals(1648, parsed.reportedBettors)
+        assertEquals(74.067818, parsed.reportedTotalPoolMillions!!, 1e-4)
+
+        val outcomeLines = listOf(
+            OcrTextLine("ATV won, Next 9 s", centerX = 360f, centerY = 540f, left = 180f, top = 510f, right = 540f, bottom = 570f),
+            OcrTextLine("Desert >", centerX = 360f, centerY = 920f)
+        )
+        val outcomeParsed = ChametScreenshotParser.parse(720, 1600, outcomeLines)
+        assertEquals(null, outcomeParsed.countdownSecondsRemaining)
+    }
 }

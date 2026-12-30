@@ -115,4 +115,60 @@ class SupremeJudgeArbiterTest {
         assertNull(judge.finalPick)
         assertTrue(judge.observationSummary.contains("Dirt"))
     }
+
+    @Test
+    fun holisticFiveSpecialistCourtIntegratesBettingTimelineAndPreviousComparison() {
+        val engine = RaceIQEngine(Random(29))
+        val history = listOf(
+            RoundHistoryEntry(
+                id = 5L,
+                timestampMillis = 50_000L,
+                primaryVisibleTrack = TrackType.EXPRESSWAY,
+                hiddenTrack = TrackType.POTHOLES,
+                predictedWinner = Vehicle.ORV,
+                actualWinner = Vehicle.ORV,
+                verdict = VerdictType.UPSET_ALERT,
+                confidenceMarginPct = 21.0,
+                wasCorrect = true,
+                crowdFavorite = Vehicle.SUPERCAR,
+                crowdFavoriteSharePct = 76.0,
+                mathLeader = Vehicle.ORV,
+                hadBaitTrap = true,
+                totalPoolMillions = 24.0,
+                first10sPoolMillions = 15.0,
+                second10sPoolMillions = 6.0,
+                lateEndPoolMillions = 3.0,
+                bettingSpeedMPerSec = 1.1
+            )
+        )
+        val entries = listOf(
+            RaceEntry(vehicle = Vehicle.SUPERCAR, odds = 1.35, poolMillions = 22.0),
+            RaceEntry(vehicle = Vehicle.ORV, odds = 3.4, poolMillions = 14.0),
+            RaceEntry(vehicle = Vehicle.ATV, odds = 8.0, poolMillions = 4.0)
+        )
+        val samples = listOf(
+            com.raceiq.pro.engine.BettingPoolSample(0L, poolsMillions = mapOf(Vehicle.SUPERCAR to 2.0, Vehicle.ORV to 0.5, Vehicle.ATV to 0.5)),
+            com.raceiq.pro.engine.BettingPoolSample(10_000L, poolsMillions = mapOf(Vehicle.SUPERCAR to 18.0, Vehicle.ORV to 2.0, Vehicle.ATV to 1.5)),
+            com.raceiq.pro.engine.BettingPoolSample(22_000L, poolsMillions = mapOf(Vehicle.SUPERCAR to 22.0, Vehicle.ORV to 14.0, Vehicle.ATV to 4.0))
+        )
+
+        val result = engine.predictChamet3Slot(
+            entries = entries,
+            knownTrack = TrackType.EXPRESSWAY,
+            knownSlot = TrackSlot.LEFT,
+            simulations = 1200,
+            history = history,
+            bettingSamples = samples
+        )
+
+        val timeline = result.bettingTimeline
+        val judge = result.supremeJudge!!
+        assertNotNull(timeline)
+        assertTrue(timeline!!.hasMultiSecondSamples)
+        assertEquals(5, judge.specialistVotes.size)
+        assertEquals(100.0, judge.specialistVotes.sumOf { it.reliabilityWeightPct }, 0.25)
+        assertTrue(judge.observationSummary.contains("বেটিং প্রবাহ"))
+        assertTrue(judge.observationSummary.contains("আগের রাউন্ড"))
+        assertTrue(judge.deepReasoningSummary.contains("বেটিং স্পিড ও ডায়মন্ড"))
+    }
 }

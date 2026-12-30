@@ -57,7 +57,75 @@ data class PredictionResult(
     val rankedCars: List<CarPrediction>,
     val psychologyReport: PsychologyReport? = null,
     val activeTechniques: List<DiscoveredTechnique> = emptyList(),
+    val bettingTimeline: BettingTimelineReport? = null,
     val supremeJudge: SupremeJudgeVerdict? = null
+)
+
+data class BettingPoolSample(
+    val timestampMillis: Long,
+    val countdownSec: Int? = null,
+    val poolsMillions: Map<Vehicle, Double> = emptyMap(),
+    val oddsByVehicle: Map<Vehicle, Double> = emptyMap(),
+    val totalBettors: Int? = null
+)
+
+data class VehicleBettingFlowSummary(
+    val vehicle: Vehicle,
+    val first10sDiamondsM: Double,
+    val second10sDiamondsM: Double,
+    val lateEndDiamondsM: Double,
+    val finalTotalDiamondsM: Double,
+    val finalSharePct: Double,
+    val first10sSpeedMPerSec: Double,
+    val second10sSpeedMPerSec: Double,
+    val overallSpeedMPerSec: Double,
+    val accelerationRatio: Double,
+    val flowPatternLabel: String
+)
+
+data class PreviousRoundComparison(
+    val previousRoundCount: Int,
+    val lastRoundTrack: TrackType?,
+    val lastRoundWinner: Vehicle?,
+    val lastRoundCrowdFav: Vehicle?,
+    val lastRoundTotalPoolM: Double?,
+    val lastRoundFirst10sM: Double?,
+    val lastRoundSecond10sM: Double?,
+    val lastRoundSpeedMPerSec: Double?,
+    val lastRoundCrowdFavWon: Boolean?,
+    val avgPreviousTotalPoolM: Double?,
+    val avgPreviousSpeedMPerSec: Double?,
+    val poolVsLastRoundPctDelta: Double?,
+    val poolVsAvgPctDelta: Double?,
+    val speedVsLastRoundPctDelta: Double?,
+    val sameTrackCrowdFavWinRatePct: Double?,
+    val comparisonSummary: String
+)
+
+data class BettingTimelineReport(
+    val elapsedSeconds: Double,
+    val countdownSecondsRemaining: Int? = null,
+    val first10sTotalM: Double,
+    val second10sTotalM: Double,
+    val lateEndTotalM: Double,
+    val endTotalPoolM: Double,
+    val first10sShareOfFinalPct: Double,
+    val second10sShareOfFinalPct: Double,
+    val lateEndShareOfFinalPct: Double,
+    val first10sSpeedMPerSec: Double,
+    val second10sSpeedMPerSec: Double,
+    val overallSpeedMPerSec: Double,
+    val peakBurstSpeedMPerSec: Double,
+    val reportedBettors: Int? = null,
+    val velocityTrendLabel: String,
+    val dominantFlowVehicle: Vehicle?,
+    val smartMoneyFlowVehicle: Vehicle?,
+    val earlyTrapVehicle: Vehicle?,
+    val howTotalFormedSummary: String,
+    val perVehicleFlows: List<VehicleBettingFlowSummary> = emptyList(),
+    val previousComparison: PreviousRoundComparison? = null,
+    val sampleCount: Int = 1,
+    val hasMultiSecondSamples: Boolean = false
 )
 
 enum class RoadAnalysisMode(val label: String) {
@@ -241,5 +309,10 @@ data class RoundHistoryEntry(
     val mathLeader: Vehicle? = null,
     val actualWinnerOdds: Double? = null,
     val lateMoverVehicle: Vehicle? = null,
-    val hadBaitTrap: Boolean = false
+    val hadBaitTrap: Boolean = false,
+    val totalPoolMillions: Double? = null,
+    val first10sPoolMillions: Double? = null,
+    val second10sPoolMillions: Double? = null,
+    val lateEndPoolMillions: Double? = null,
+    val bettingSpeedMPerSec: Double? = null
 )

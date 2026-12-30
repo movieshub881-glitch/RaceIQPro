@@ -169,4 +169,30 @@ class EngineStateCodecTest {
         assertEquals(null, legacyDecoded.first().crowdFavorite)
         assertEquals(false, legacyDecoded.first().hadBaitTrap)
     }
+
+    @Test
+    fun flowMetricsHistoryRoundTripPreservesBettingPhaseData() {
+        val flowEntry = RoundHistoryEntry(
+            id = 777L,
+            timestampMillis = 1700009999000L,
+            primaryVisibleTrack = TrackType.HIGHWAY,
+            hiddenTrack = TrackType.BUMPY,
+            predictedWinner = Vehicle.ORV,
+            actualWinner = Vehicle.ORV,
+            verdict = VerdictType.UPSET_ALERT,
+            confidenceMarginPct = 22.0,
+            wasCorrect = true,
+            crowdFavorite = Vehicle.SUPERCAR,
+            crowdFavoriteSharePct = 71.0,
+            mathLeader = Vehicle.ORV,
+            totalPoolMillions = 44.5,
+            first10sPoolMillions = 20.1,
+            second10sPoolMillions = 16.4,
+            lateEndPoolMillions = 8.0,
+            bettingSpeedMPerSec = 1.78
+        )
+        val encoded = EngineStateCodec.encodeHistory(listOf(flowEntry))
+        val decoded = EngineStateCodec.decodeHistory(encoded)
+        assertEquals(listOf(flowEntry), decoded)
+    }
 }

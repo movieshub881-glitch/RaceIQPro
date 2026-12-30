@@ -115,6 +115,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.raceiq.pro.engine.BettingTimelineReport
 import com.raceiq.pro.engine.CarPrediction
 import com.raceiq.pro.engine.DiscoveredTechnique
 import com.raceiq.pro.engine.JudgeAlignment
@@ -269,9 +270,61 @@ private fun PredictScreen(
                         VehicleSlotRow(
                             index = idx,
                             slot = slot,
+                            manualTimelineEnabled = state.manualTimelineEnabled,
                             onSelectVehicle = { viewModel.selectVehicle(idx, it) },
                             onOddsChange = { viewModel.updateOdds(idx, it) },
-                            onPoolChange = { viewModel.updatePool(idx, it) }
+                            onPoolChange = { viewModel.updatePool(idx, it) },
+                            onFirst10sChange = { viewModel.updateFirst10sPool(idx, it) },
+                            onSecond10sChange = { viewModel.updateSecond10sPool(idx, it) }
+                        )
+                    }
+
+                    HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "বেটিং স্পিড ও ১০সে/২০সে টাইমলাইন",
+                                color = RaceIQColors.TextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (state.liveOverlay.bettingSamples.size >= 2 && !state.manualTimelineEnabled) {
+                                    "লাইভ ওভারলে থেকে স্বয়ংক্রিয় (${state.liveOverlay.bettingSamples.size} পয়েন্ট) সংগ্রহ হচ্ছে"
+                                } else {
+                                    "ম্যানুয়াল ০–১০সে. / ১০–২০সে. / শেষ ডায়মন্ড ইনপুট দিন"
+                                },
+                                color = RaceIQColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = state.manualTimelineEnabled,
+                            onCheckedChange = { viewModel.setManualTimelineEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = RaceIQColors.BgDark,
+                                checkedTrackColor = RaceIQColors.PrimaryCyan
+                            )
+                        )
+                    }
+
+                    if (state.manualTimelineEnabled) {
+                        OutlinedTextField(
+                            value = state.bettingDurationSecondsText,
+                            onValueChange = { viewModel.updateBettingDuration(it) },
+                            label = { Text("মোট বেটিং সময় (সেকেন্ড, যেমন 25 বা 30)", fontSize = 11.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = RaceIQColors.PrimaryCyan,
+                                unfocusedBorderColor = RaceIQColors.SurfaceBorder
+                            )
                         )
                     }
                 }
@@ -386,6 +439,7 @@ private fun PredictScreen(
         }
 
         val prediction = state.prediction
+        val activeTimeline = prediction?.bettingTimeline ?: state.liveOverlay.bettingTimeline
         if (prediction != null) {
             item {
                 SupremeJudgeVerdictCard(
@@ -395,6 +449,13 @@ private fun PredictScreen(
                     onOpenModelsTab = onOpenModelsTab
                 )
             }
+        }
+        if (activeTimeline != null) {
+            item {
+                BettingTimelineComparisonCard(report = activeTimeline)
+            }
+        }
+        if (prediction != null) {
             item {
                 PredictionResultCard(result = prediction)
             }
@@ -1237,9 +1298,12 @@ private fun CustomSegmentsSelector(state: RaceIQUiState, viewModel: RaceIQViewMo
 private fun VehicleSlotRow(
     index: Int,
     slot: VehicleSlotUi,
+    manualTimelineEnabled: Boolean,
     onSelectVehicle: (Vehicle) -> Unit,
     onOddsChange: (String) -> Unit,
-    onPoolChange: (String) -> Unit
+    onPoolChange: (String) -> Unit,
+    onFirst10sChange: (String) -> Unit,
+    onSecond10sChange: (String) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -1343,7 +1407,7 @@ private fun VehicleSlotRow(
             OutlinedTextField(
                 value = slot.poolText,
                 onValueChange = onPoolChange,
-                label = { Text("Pool M (যেমন 12.9)", fontSize = 11.sp) },
+                label = { Text(if (manualTimelineEnabled) "সমাপ্তি মোট M" else "Pool M (যেমন 12.9)", fontSize = 11.sp) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.weight(1f),
@@ -1352,6 +1416,38 @@ private fun VehicleSlotRow(
                     unfocusedBorderColor = RaceIQColors.SurfaceBorder
                 )
             )
+        }
+
+        if (manualTimelineEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = slot.first10sPoolText,
+                    onValueChange = onFirst10sChange,
+                    label = { Text("প্রথম ১০সেঃ M", fontSize = 10.5.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RaceIQColors.PrimaryCyan,
+                        unfocusedBorderColor = RaceIQColors.SurfaceBorder
+                    )
+                )
+                OutlinedTextField(
+                    value = slot.second10sPoolText,
+                    onValueChange = onSecond10sChange,
+                    label = { Text("পরের ১০সেঃ +M", fontSize = 10.5.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RaceIQColors.PrimaryCyan,
+                        unfocusedBorderColor = RaceIQColors.SurfaceBorder
+                    )
+                )
+            }
         }
     }
 }
@@ -1679,7 +1775,7 @@ private fun SupremeJudgeVerdictCard(
             }
 
             Text(
-                text = "২. পরীক্ষণ — ৪টি স্পেশালিস্ট মডেলের ক্রস-এক্সামিনেশন",
+                text = "২. পরীক্ষণ — ${judge.specialistVotes.size}টি স্পেশালিস্ট মডেলের ক্রস-এক্সামিনেশন",
                 color = RaceIQColors.PrimaryCyan,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 12.sp
@@ -1824,6 +1920,200 @@ private fun SupremeJudgeVerdictCard(
 }
 
 private fun fmt0Or1(v: Double): String = String.format(Locale.US, "%.0f", v)
+
+@Composable
+private fun BettingTimelineComparisonCard(report: BettingTimelineReport) {
+    SectionCard(title = "বেটিং স্পিড, ১০সে/২০সে ডায়মন্ড প্রবাহ ও পূর্বের তুলনা") {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Speed,
+                        contentDescription = null,
+                        tint = RaceIQColors.PrimaryCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = report.velocityTrendLabel,
+                        color = RaceIQColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp
+                    )
+                }
+                report.countdownSecondsRemaining?.let { sec ->
+                    Surface(
+                        color = RaceIQColors.UpsetAlert.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, RaceIQColors.UpsetAlert.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "⏱ বাকি ${sec}s",
+                            color = RaceIQColors.UpsetAlert,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                StatPill(
+                    label = "১ম ১০সে. (${fmt0Or1(report.first10sShareOfFinalPct)}%)",
+                    value = if (report.hasMultiSecondSamples) "${fmt1(report.first10sTotalM)}M (${fmt2(report.first10sSpeedMPerSec)}/s)" else "—",
+                    modifier = Modifier.weight(1f)
+                )
+                StatPill(
+                    label = "২য় ১০সে. (${fmt0Or1(report.second10sShareOfFinalPct)}%)",
+                    value = if (report.hasMultiSecondSamples && report.elapsedSeconds > 10.0) "+${fmt1(report.second10sTotalM)}M (${fmt2(report.second10sSpeedMPerSec)}/s)" else "—",
+                    modifier = Modifier.weight(1f)
+                )
+                StatPill(
+                    label = "শেষ মোট (${fmt0Or1(report.elapsedSeconds)}s)",
+                    value = "${fmt1(report.endTotalPoolM)}M",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (report.hasMultiSecondSamples && report.endTotalPoolM > 0.0) {
+                val f1 = (report.first10sShareOfFinalPct / 100.0).toFloat().coerceIn(0f, 1f)
+                val f2 = (report.second10sShareOfFinalPct / 100.0).toFloat().coerceIn(0f, 1f)
+                val f3 = (report.lateEndShareOfFinalPct / 100.0).toFloat().coerceIn(0f, 1f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(RaceIQColors.SurfaceElevated)
+                ) {
+                    if (f1 > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(f1)
+                                .fillMaxHeight()
+                                .background(RaceIQColors.PrimaryCyan)
+                        )
+                    }
+                    if (f2 > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(f2)
+                                .fillMaxHeight()
+                                .background(RaceIQColors.UpsetAlert)
+                        )
+                    }
+                    if (f3 > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(f3)
+                                .fillMaxHeight()
+                                .background(RaceIQColors.HighConfidence)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = report.howTotalFormedSummary,
+                color = RaceIQColors.TextSecondary,
+                fontSize = 12.sp
+            )
+
+            if (report.perVehicleFlows.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    report.perVehicleFlows.forEach { vf ->
+                        val isSmart = report.smartMoneyFlowVehicle == vf.vehicle
+                        val isTrap = report.earlyTrapVehicle == vf.vehicle
+                        val borderColor = when {
+                            isSmart -> RaceIQColors.HighConfidence.copy(alpha = 0.55f)
+                            isTrap -> RaceIQColors.UpsetAlert.copy(alpha = 0.55f)
+                            else -> RaceIQColors.SurfaceBorder
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(RaceIQColors.SurfaceElevated)
+                                .border(1.dp, borderColor, RoundedCornerShape(9.dp))
+                                .padding(9.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${vf.vehicle.label} (${fmt0Or1(vf.finalSharePct)}% পুল)",
+                                    color = RaceIQColors.TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = if (report.hasMultiSecondSamples) {
+                                        "${fmt1(vf.first10sDiamondsM)}M → +${fmt1(vf.second10sDiamondsM)}M → মোট ${fmt1(vf.finalTotalDiamondsM)}M"
+                                    } else {
+                                        "মোট ${fmt1(vf.finalTotalDiamondsM)}M"
+                                    },
+                                    color = RaceIQColors.PrimaryCyan,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Text(
+                                text = vf.flowPatternLabel,
+                                color = when {
+                                    isSmart -> RaceIQColors.HighConfidence
+                                    isTrap -> RaceIQColors.UpsetAlert
+                                    else -> RaceIQColors.TextMuted
+                                },
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            report.previousComparison?.let { prev ->
+                Surface(
+                    color = RaceIQColors.SecondaryIndigo.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, RaceIQColors.SecondaryIndigo.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "পূর্বের বেটের সাথে তুলনা (${prev.previousRoundCount} রাউন্ড ইতিহাস)",
+                            color = RaceIQColors.SecondaryIndigo,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = prev.comparisonSummary,
+                            color = RaceIQColors.TextPrimary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

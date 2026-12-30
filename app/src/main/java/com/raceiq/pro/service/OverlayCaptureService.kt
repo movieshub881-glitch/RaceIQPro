@@ -414,7 +414,7 @@ class OverlayCaptureService : Service() {
             while (isActive && autoCaptureEnabled && screenCaptureController.isActive) {
                 performCaptureAndAnalyze()
                 val state = LiveOverlayBus.state.value
-                val intervalMs = if (state.prediction != null && !state.isOutcomeLogged) {
+                val intervalMs = if ((state.prediction != null || state.cards.size == 3) && !state.isOutcomeLogged) {
                     ACTIVE_RACE_POLL_MS
                 } else {
                     IDLE_AUTO_POLL_MS
@@ -602,7 +602,7 @@ class OverlayCaptureService : Service() {
 
         private const val NOTIFICATION_ID = 4109
         private const val IDLE_AUTO_POLL_MS = 3_000L
-        private const val ACTIVE_RACE_POLL_MS = 1_500L
+        private const val ACTIVE_RACE_POLL_MS = 1_200L
 
         const val ACTION_START_OVERLAY_ONLY = "com.raceiq.pro.action.START_OVERLAY_ONLY"
         const val ACTION_START_WITH_PROJECTION = "com.raceiq.pro.action.START_WITH_PROJECTION"

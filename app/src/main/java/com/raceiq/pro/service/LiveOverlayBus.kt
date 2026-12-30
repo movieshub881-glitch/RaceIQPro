@@ -1,6 +1,8 @@
 package com.raceiq.pro.service
 
 import com.raceiq.pro.engine.AnalyzedRoadSegment
+import com.raceiq.pro.engine.BettingPoolSample
+import com.raceiq.pro.engine.BettingTimelineReport
 import com.raceiq.pro.engine.DiscoveredTechnique
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.RoadAnalysisMode
@@ -29,6 +31,9 @@ data class LiveOverlayState(
     val ongoingSegments: List<AnalyzedRoadSegment> = emptyList(),
     val upcomingRoadPrediction: UpcomingRoadPrediction? = null,
     val discoveredTechniques: List<DiscoveredTechnique> = emptyList(),
+    val bettingTimeline: BettingTimelineReport? = null,
+    val bettingSamples: List<BettingPoolSample> = emptyList(),
+    val countdownSecondsRemaining: Int? = null,
     val roundsTrained: Int = 0,
     val correctPredictions: Int = 0,
     val accuracyPct: Int? = null,

@@ -78,6 +78,7 @@ internal class OverlayHudViewHolder(
     private val verdictReason: TextView
     private val valueBetText: TextView
     private val psychText: TextView
+    private val betFlowText: TextView
     private val judgeText: TextView
 
     private data class CarRowViews(
@@ -313,6 +314,13 @@ internal class OverlayHudViewHolder(
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
+        betFlowText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(COLOR_AMBER)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.8f))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
         judgeText = TextView(context).apply {
             visibility = View.GONE
             setTextColor(COLOR_GREEN)
@@ -325,6 +333,7 @@ internal class OverlayHudViewHolder(
         verdictBanner.addView(verdictReason)
         verdictBanner.addView(valueBetText)
         verdictBanner.addView(psychText)
+        verdictBanner.addView(betFlowText)
         verdictBanner.addView(judgeText)
         bodyContent.addView(verdictBanner)
         bodyContent.addView(spaceVertical(dp(6)))
@@ -471,6 +480,7 @@ internal class OverlayHudViewHolder(
         verdictReason.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
         valueBetText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
         psychText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10f))
+        betFlowText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(9.8f))
         judgeText.setTextSize(TypedValue.COMPLEX_UNIT_SP, ssp(10.5f))
 
         carRows.forEach { row ->
@@ -563,6 +573,7 @@ internal class OverlayHudViewHolder(
             verdictReason.text = state.statusMessage
             valueBetText.visibility = View.GONE
             psychText.visibility = View.GONE
+            betFlowText.visibility = View.GONE
             judgeText.visibility = View.GONE
         } else {
             val (bg, stroke, titleColor, badge) = when (pred.verdict) {
@@ -596,6 +607,27 @@ internal class OverlayHudViewHolder(
                 psychText.text = "সাইকো: $sigLabel$biasScore$ruleTag"
             } else {
                 psychText.visibility = View.GONE
+            }
+
+            val flow = pred.bettingTimeline ?: state.bettingTimeline
+            if (flow != null) {
+                betFlowText.visibility = View.VISIBLE
+                val prevDeltaTag = flow.previousComparison?.poolVsLastRoundPctDelta?.let { d ->
+                    val sign = if (d >= 0.0) "+" else ""
+                    " • আগের চেয়ে $sign${String.format(Locale.US, "%.0f", d)}%"
+                }.orEmpty()
+                val prevWinTag = flow.previousComparison?.lastRoundWinner?.let { w ->
+                    if (prevDeltaTag.isEmpty()) " • আগে: ${w.label}" else ""
+                }.orEmpty()
+                betFlowText.text = if (flow.hasMultiSecondSamples) {
+                    "ফ্লো: 0-10s ${String.format(Locale.US, "%.1f", flow.first10sTotalM)}M → 10-20s +${String.format(Locale.US, "%.1f", flow.second10sTotalM)}M | মোট ${String.format(Locale.US, "%.1f", flow.endTotalPoolM)}M (${String.format(Locale.US, "%.2f", flow.overallSpeedMPerSec)} M/s)$prevDeltaTag"
+                } else if (flow.endTotalPoolM > 0.0) {
+                    "ডায়মন্ড পুল: মোট ${String.format(Locale.US, "%.1f", flow.endTotalPoolM)}M$prevDeltaTag$prevWinTag"
+                } else {
+                    "তুলনা: ${flow.previousComparison?.comparisonSummary ?: flow.velocityTrendLabel}"
+                }
+            } else {
+                betFlowText.visibility = View.GONE
             }
 
             val judge = pred.supremeJudge

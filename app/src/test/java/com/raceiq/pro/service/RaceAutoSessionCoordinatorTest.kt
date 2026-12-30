@@ -330,4 +330,77 @@ class RaceAutoSessionCoordinatorTest {
         assertEquals(2.8, logged.actualWinnerOdds!!, 1e-6)
         assertTrue(logged.hadBaitTrap)
     }
+
+    @Test
+    fun tracksFullBettingTimelineAcrossTenSecondPhasesAndLogsFlowHistory() {
+        val engine = RaceIQEngine(Random(23))
+        val coordinator = RaceAutoSessionCoordinator(engine)
+
+        coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                countdownSecondsRemaining = 24,
+                reportedBettors = 410,
+                cards = listOf(
+                    ParsedVehicleCard(0, Vehicle.SUPERCAR, 1.3, 4.7, 2.0),
+                    ParsedVehicleCard(1, Vehicle.ORV, 7.5, 3.5, 0.5),
+                    ParsedVehicleCard(2, Vehicle.ATV, 9.0, 3.5, 0.5)
+                )
+            ),
+            nowMillis = 0L
+        )
+        coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                countdownSecondsRemaining = 14,
+                reportedBettors = 1120,
+                cards = listOf(
+                    ParsedVehicleCard(0, Vehicle.SUPERCAR, 1.25, 4.7, 16.0),
+                    ParsedVehicleCard(1, Vehicle.ORV, 6.2, 3.5, 2.0),
+                    ParsedVehicleCard(2, Vehicle.ATV, 8.8, 3.5, 1.0)
+                )
+            ),
+            nowMillis = 10_000L
+        )
+        val endPhase = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                countdownSecondsRemaining = 1,
+                reportedBettors = 1690,
+                cards = listOf(
+                    ParsedVehicleCard(0, Vehicle.SUPERCAR, 1.4, 4.7, 18.0),
+                    ParsedVehicleCard(1, Vehicle.ORV, 3.0, 3.5, 12.0),
+                    ParsedVehicleCard(2, Vehicle.ATV, 7.5, 3.5, 2.0)
+                )
+            ),
+            nowMillis = 23_000L
+        )
+
+        val timeline = endPhase.overlayState.bettingTimeline
+        assertNotNull(timeline)
+        timeline!!
+        assertTrue(timeline.hasMultiSecondSamples)
+        assertEquals(19.0, timeline.first10sTotalM, 1e-4)
+        assertEquals(32.0, timeline.endTotalPoolM, 1e-4)
+        assertEquals(1, endPhase.overlayState.countdownSecondsRemaining)
+        assertEquals(1690, timeline.reportedBettors)
+
+        val loggedUpdate = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                cards = endPhase.overlayState.cards,
+                detectedWinner = Vehicle.ORV,
+                hasOutcomeBanner = true
+            ),
+            nowMillis = 26_000L
+        )
+        val entry = loggedUpdate.newHistoryEntry!!
+        assertEquals(32.0, entry.totalPoolMillions!!, 1e-4)
+        assertEquals(19.0, entry.first10sPoolMillions!!, 1e-4)
+        assertTrue((entry.bettingSpeedMPerSec ?: 0.0) > 1.0)
+    }
 }
