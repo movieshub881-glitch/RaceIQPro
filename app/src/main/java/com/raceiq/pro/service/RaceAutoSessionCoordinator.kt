@@ -1,8 +1,11 @@
 package com.raceiq.pro.service
 
 import com.raceiq.pro.engine.AnalyzedRoadSegment
+import com.raceiq.pro.engine.DiscoveredTechnique
 import com.raceiq.pro.engine.EngineSnapshot
+import com.raceiq.pro.engine.PoolDynamicsEntry
 import com.raceiq.pro.engine.PredictionResult
+import com.raceiq.pro.engine.PsychologySignalType
 import com.raceiq.pro.engine.RaceEntry
 import com.raceiq.pro.engine.RaceIQEngine
 import com.raceiq.pro.engine.RoadAnalysisMode
@@ -25,15 +28,19 @@ data class SessionUpdate(
 /**
  * ভাসমান ওভারলে সেশনের সম্পূর্ণ স্টেট-মেশিন (পিওর Kotlin):
  * - প্রি-রেস ও চলমান রেস উভয় অবস্থায় ৬টি রোডের ধরন ও সঠিক % বিশ্লেষণ করে
- * - চলমান রেস শুরুর সাথে সাথেই আসল ৩-সেগমেন্ট % দিয়ে লাইভ জয়ী পুনরায় হিসাব করে
- * - আসন্ন ??? স্লট এবং পরবর্তী রাউন্ডের রোড ও % পূর্বাভাস দেয়
+ * - বেটিংয়ের শুরু থেকে লক-ইন পর্যন্ত অডস/পুল মোমেন্টাম ট্র্যাক করে স্মার্ট-মানি ও FOMO শনাক্ত করে
+ * - সংরক্ষিত ইতিহাস থেকে আবিষ্কৃত লজিক ও হিউম্যান সাইকোলজি টেকনিক সরাসরি প্রেডিকশনে প্রয়োগ করে
  * - বিজয়ী শনাক্ত হলেই অটোমেটিক লগ + সেলফ-লার্নিং সম্পন্ন করে (ডুপ্লিকেট ছাড়াই)
  */
 class RaceAutoSessionCoordinator(
-    private val engine: RaceIQEngine
+    private val engine: RaceIQEngine,
+    initialHistory: List<RoundHistoryEntry> = emptyList()
 ) {
+    private val recordedHistory: MutableList<RoundHistoryEntry> = initialHistory.toMutableList()
+
     private var knownTrack: TrackType? = null
     private var knownSlot: TrackSlot = TrackSlot.MIDDLE
+    private var initialRoundCards: List<ParsedVehicleCard> = emptyList()
     private var cards: List<ParsedVehicleCard> = emptyList()
     private var prediction: PredictionResult? = null
     private var detectedWinner: Vehicle? = null
@@ -45,6 +52,7 @@ class RaceAutoSessionCoordinator(
     private var roadLayoutLearnedForCurrentRound: Boolean = false
     private var lastLearnedOngoingSignature: String? = null
     private var upcomingRoadPrediction: UpcomingRoadPrediction = engine.predictUpcomingRoads(null, null)
+    private var discoveredTechniques: List<DiscoveredTechnique> = engine.mineDiscoveredTechniques(recordedHistory)
 
     private var outcomeLoggedForCurrentRound: Boolean = false
     private var lastLoggedAtMillis: Long = 0L
@@ -53,6 +61,13 @@ class RaceAutoSessionCoordinator(
     private var lastLoggedMessage: String? = null
 
     private var syncSequence: Long = 0L
+
+    fun syncHistory(externalHistory: List<RoundHistoryEntry>) {
+        recordedHistory.clear()
+        recordedHistory.addAll(externalHistory)
+        discoveredTechniques = prediction?.activeTechniques?.takeIf { it.isNotEmpty() }
+            ?: engine.mineDiscoveredTechniques(recordedHistory)
+    }
 
     fun onScanResult(
         parsed: ParsedScreenshotResult,
@@ -69,7 +84,7 @@ class RaceAutoSessionCoordinator(
         val isOutcomeFrame = parsed.detectedWinner != null || parsed.hasOutcomeBanner
         val road = parsed.roadAnalysis
 
-        // নতুন রাউন্ড শুরু হয়েছে কি না (ব্যানার সরে যাওয়া বা নতুন রোড/গাড়ি) তা নির্ণয় করা
+        // নতুন রাউন্ড শুরু হলে লক ও প্রারম্ভিক পুল বেসলাইন রিসেট
         if (outcomeLoggedForCurrentRound && !isOutcomeFrame) {
             val cooldownPassed = nowMillis - lastLoggedAtMillis >= NEW_ROUND_COOLDOWN_MS
             val incomingSegSig = if (road.mode == RoadAnalysisMode.ONGOING_RACE && road.segments.isNotEmpty()) {
@@ -109,10 +124,13 @@ class RaceAutoSessionCoordinator(
             knownTrack = parsed.knownTrack?.takeIf { it != TrackType.UNKNOWN } ?: road.visualKnownTrack
         }
 
-        // ২. ৩টি গাড়ির কার্ড, অডস ও পুল আপডেট
+        // ২. ৩টি গাড়ির কার্ড, অডস ও পুল + প্রারম্ভিক বেসলাইন ট্র্যাকিং
         if (!outcomeLoggedForCurrentRound) {
             if (hasCompleteThreeCars) {
                 val mergedCards = mergeMissingOddsFromExisting(parsed.cards, cards)
+                if (initialRoundCards.size != 3 || !sameVehicles(initialRoundCards, mergedCards)) {
+                    initialRoundCards = mergedCards
+                }
                 if (mergedCards != cards) {
                     cards = mergedCards
                     didRaceDataChange = true
@@ -130,7 +148,9 @@ class RaceAutoSessionCoordinator(
             cards = parsed.cards
         }
 
-        // ৩. চলমান রেস বা প্রি-রেস রোড বিশ্লেষণ
+        val poolDynamics = buildPoolDynamics()
+
+        // ৩. চলমান রেস বা প্রি-রেস রোড বিশ্লেষণ + সাইকোলজি/প্যাটার্ন প্রেডিকশন
         if (road.mode == RoadAnalysisMode.ONGOING_RACE && road.segments.isNotEmpty()) {
             val newSegSig = ongoingSignature(road.segments)
             if (roadAnalysisMode != RoadAnalysisMode.ONGOING_RACE || newSegSig != ongoingSignature(ongoingSegments)) {
@@ -151,7 +171,6 @@ class RaceAutoSessionCoordinator(
                 didRaceDataChange = true
             }
 
-            // চলমান রেসের প্রকৃত ৩-সেগমেন্ট % ব্যবহার করে লাইভ এক্সাক্ট প্রেডিকশন (০% অজানা)
             val totalsFractions = normalizedFractions(road.totalsByTrack)
             if (!outcomeLoggedForCurrentRound &&
                 totalsFractions.isNotEmpty() &&
@@ -167,17 +186,20 @@ class RaceAutoSessionCoordinator(
                             poolMillions = card.poolMillions
                         )
                     }
-                    prediction = engine.predict(
+                    val res = engine.predict(
                         entries = entries,
                         visibleSegments = totalsFractions,
-                        simulations = 3000
+                        simulations = 3000,
+                        history = recordedHistory,
+                        poolDynamics = poolDynamics
                     )
+                    prediction = res
+                    discoveredTechniques = res.activeTechniques
                     lastExactOngoingFingerprint = exactFp
                     didRaceDataChange = true
                 }
             }
 
-            // চলমান রেসের পরে পরবর্তী রাউন্ডের রোড পূর্বাভাস আপডেট
             upcomingRoadPrediction = engine.predictUpcomingRoads(knownTrack = null, knownSlot = null)
         } else {
             if (road.mode == RoadAnalysisMode.PRE_RACE_PREVIEW && ongoingSegments.isEmpty()) {
@@ -202,11 +224,15 @@ class RaceAutoSessionCoordinator(
                             poolMillions = card.poolMillions
                         )
                     }
-                    prediction = engine.predictChamet3Slot(
+                    val res = engine.predictChamet3Slot(
                         entries = entries,
                         knownTrack = activeTrack,
-                        knownSlot = knownSlot
+                        knownSlot = knownSlot,
+                        history = recordedHistory,
+                        poolDynamics = poolDynamics
                     )
+                    prediction = res
+                    discoveredTechniques = res.activeTechniques
                     lastPredictionFingerprint = fingerprint
                     didRaceDataChange = true
                 }
@@ -218,7 +244,7 @@ class RaceAutoSessionCoordinator(
             )
         }
 
-        // ৪. বিজয়ী শনাক্ত হলে অটো-লগ ও লার্নিং
+        // ৪. বিজয়ী শনাক্ত হলে অটো-লগ ও সাইকোলজি/প্যাটার্ন ট্রেইনিং
         val winner = parsed.detectedWinner
         val effectiveTrackForLog = knownTrack?.takeIf { it != TrackType.UNKNOWN }
             ?: ongoingSegments.maxByOrNull { it.percentage }?.trackType
@@ -230,9 +256,9 @@ class RaceAutoSessionCoordinator(
                     val entries = cards.map { RaceEntry(it.vehicle!!, it.liveOdds, it.poolMillions) }
                     val exactFractions = normalizedFractions(road.totalsByTrack)
                     if (exactFractions.isNotEmpty()) {
-                        engine.predict(entries = entries, visibleSegments = exactFractions, simulations = 3000)
+                        engine.predict(entries = entries, visibleSegments = exactFractions, simulations = 3000, history = recordedHistory, poolDynamics = poolDynamics)
                     } else {
-                        engine.predictChamet3Slot(entries = entries, knownTrack = effectiveTrackForLog, knownSlot = knownSlot)
+                        engine.predictChamet3Slot(entries = entries, knownTrack = effectiveTrackForLog, knownSlot = knownSlot, history = recordedHistory, poolDynamics = poolDynamics)
                     }.also { prediction = it }
                 } else {
                     null
@@ -258,22 +284,16 @@ class RaceAutoSessionCoordinator(
                     )
                 }
 
-                val snapshotAfter = engine.snapshot()
-                val segTracks = ongoingSegments.filter { it.trackType != TrackType.UNKNOWN }
-                val entry = RoundHistoryEntry(
-                    id = nowMillis,
-                    timestampMillis = nowMillis,
-                    primaryVisibleTrack = effectiveTrackForLog,
-                    hiddenTrack = segTracks.getOrNull(0)?.trackType,
-                    hiddenTrack2 = segTracks.getOrNull(1)?.trackType,
-                    predictedWinner = activePrediction?.primaryPick,
-                    actualWinner = winner,
-                    verdict = activePrediction?.verdict ?: VerdictType.SKIP,
-                    confidenceMarginPct = activePrediction?.confidenceMarginPct ?: 0.0,
-                    wasCorrect = activePrediction?.primaryPick != null && activePrediction.primaryPick == winner,
-                    observedSegments = ongoingSegments
+                val entry = buildRichHistoryEntry(
+                    nowMillis = nowMillis,
+                    effectiveTrack = effectiveTrackForLog,
+                    winner = winner,
+                    activePrediction = activePrediction
                 )
+                recordedHistory.add(0, entry)
+                discoveredTechniques = engine.mineDiscoveredTechniques(recordedHistory)
 
+                val snapshotAfter = engine.snapshot()
                 outcomeLoggedForCurrentRound = true
                 lastLoggedAtMillis = nowMillis
                 lastLoggedLineupSignature = if (cards.size == 3 && cards.all { it.vehicle != null }) {
@@ -491,21 +511,16 @@ class RaceAutoSessionCoordinator(
                 actualWinner = winner
             )
         }
-        val snapshotAfter = engine.snapshot()
-        val entry = RoundHistoryEntry(
-            id = nowMillis,
-            timestampMillis = nowMillis,
-            primaryVisibleTrack = activeTrack,
-            hiddenTrack = ongoingSegments.getOrNull(0)?.trackType,
-            hiddenTrack2 = ongoingSegments.getOrNull(1)?.trackType,
-            predictedWinner = activePrediction?.primaryPick,
-            actualWinner = winner,
-            verdict = activePrediction?.verdict ?: VerdictType.SKIP,
-            confidenceMarginPct = activePrediction?.confidenceMarginPct ?: 0.0,
-            wasCorrect = activePrediction?.primaryPick != null && activePrediction.primaryPick == winner,
-            observedSegments = ongoingSegments
+        val entry = buildRichHistoryEntry(
+            nowMillis = nowMillis,
+            effectiveTrack = activeTrack,
+            winner = winner,
+            activePrediction = activePrediction
         )
+        recordedHistory.add(0, entry)
+        discoveredTechniques = engine.mineDiscoveredTechniques(recordedHistory)
 
+        val snapshotAfter = engine.snapshot()
         outcomeLoggedForCurrentRound = true
         lastLoggedAtMillis = nowMillis
         lastLoggedLineupSignature = if (cards.size == 3 && cards.all { it.vehicle != null }) {
@@ -555,11 +570,88 @@ class RaceAutoSessionCoordinator(
         )
     }
 
+    private fun buildRichHistoryEntry(
+        nowMillis: Long,
+        effectiveTrack: TrackType,
+        winner: Vehicle,
+        activePrediction: PredictionResult?
+    ): RoundHistoryEntry {
+        val segTracks = ongoingSegments.filter { it.trackType != TrackType.UNKNOWN }
+        val psych = activePrediction?.psychologyReport
+        return RoundHistoryEntry(
+            id = nowMillis,
+            timestampMillis = nowMillis,
+            primaryVisibleTrack = effectiveTrack,
+            hiddenTrack = segTracks.getOrNull(0)?.trackType,
+            hiddenTrack2 = segTracks.getOrNull(1)?.trackType,
+            predictedWinner = activePrediction?.primaryPick,
+            actualWinner = winner,
+            verdict = activePrediction?.verdict ?: VerdictType.SKIP,
+            confidenceMarginPct = activePrediction?.confidenceMarginPct ?: 0.0,
+            wasCorrect = activePrediction?.primaryPick != null && activePrediction.primaryPick == winner,
+            observedSegments = ongoingSegments,
+            crowdFavorite = psych?.crowdFavorite,
+            crowdFavoriteSharePct = psych?.crowdFavoriteSharePct,
+            mathLeader = activePrediction?.mathLeader,
+            actualWinnerOdds = cards.firstOrNull { it.vehicle == winner }?.liveOdds,
+            lateMoverVehicle = psych?.lateSmartMoneyVehicle,
+            hadBaitTrap = psych?.signals?.any { it.type == PsychologySignalType.ANCHORING_BAIT_TRAP } == true
+        )
+    }
+
+    private fun buildPoolDynamics(): List<PoolDynamicsEntry> {
+        if (cards.size != 3 || cards.any { it.vehicle == null }) return emptyList()
+        val hasInit = initialRoundCards.size == 3 && sameVehicles(initialRoundCards, cards)
+        val totalDeltaPool = if (hasInit) {
+            cards.sumOf { curr ->
+                val init = initialRoundCards.firstOrNull { it.vehicle == curr.vehicle }
+                if (init?.poolMillions != null && curr.poolMillions != null) {
+                    (curr.poolMillions - init.poolMillions).coerceAtLeast(0.0)
+                } else {
+                    0.0
+                }
+            }
+        } else {
+            0.0
+        }
+
+        return cards.mapNotNull { curr ->
+            val car = curr.vehicle ?: return@mapNotNull null
+            val init = if (hasInit) initialRoundCards.firstOrNull { it.vehicle == car } else null
+            val compRatio = if (init?.liveOdds != null && curr.liveOdds != null && curr.liveOdds > 0.0) {
+                init.liveOdds / curr.liveOdds
+            } else {
+                null
+            }
+            val inflowShare = if (totalDeltaPool > 0.0 && init?.poolMillions != null && curr.poolMillions != null) {
+                ((curr.poolMillions - init.poolMillions).coerceAtLeast(0.0) / totalDeltaPool) * 100.0
+            } else {
+                null
+            }
+            PoolDynamicsEntry(
+                vehicle = car,
+                initialOdds = init?.liveOdds,
+                currentOdds = curr.liveOdds,
+                initialPoolMillions = init?.poolMillions,
+                currentPoolMillions = curr.poolMillions,
+                oddsCompressionRatio = compRatio,
+                inflowSharePct = inflowShare
+            )
+        }
+    }
+
+    private fun sameVehicles(a: List<ParsedVehicleCard>, b: List<ParsedVehicleCard>): Boolean {
+        val va = a.mapNotNull { it.vehicle }.toSet()
+        val vb = b.mapNotNull { it.vehicle }.toSet()
+        return va.size == 3 && va == vb
+    }
+
     private fun resetForNewRound() {
         outcomeLoggedForCurrentRound = false
         roadLayoutLearnedForCurrentRound = false
         detectedWinner = null
         prediction = null
+        initialRoundCards = emptyList()
         lastPredictionFingerprint = null
         lastExactOngoingFingerprint = null
         lastLoggedMessage = null
@@ -600,19 +692,24 @@ class RaceAutoSessionCoordinator(
                 poolMillions = it.poolMillions
             )
         }
+        val poolDyn = buildPoolDynamics()
         if (ongoingSegments.isNotEmpty()) {
             val fractions = normalizedFractions(
                 ongoingSegments.groupBy { it.trackType }.mapValues { (_, list) -> list.sumOf { s -> s.percentage } }
             )
             if (fractions.isNotEmpty()) {
-                prediction = engine.predict(entries = entries, visibleSegments = fractions, simulations = 3000)
+                val res = engine.predict(entries = entries, visibleSegments = fractions, simulations = 3000, history = recordedHistory, poolDynamics = poolDyn)
+                prediction = res
+                discoveredTechniques = res.activeTechniques
                 lastExactOngoingFingerprint = buildExactFingerprint(fractions, cards)
                 return
             }
         }
         val activeTrack = knownTrack ?: return
         if (activeTrack == TrackType.UNKNOWN) return
-        prediction = engine.predictChamet3Slot(entries = entries, knownTrack = activeTrack, knownSlot = knownSlot)
+        val res = engine.predictChamet3Slot(entries = entries, knownTrack = activeTrack, knownSlot = knownSlot, history = recordedHistory, poolDynamics = poolDyn)
+        prediction = res
+        discoveredTechniques = res.activeTechniques
         lastPredictionFingerprint = buildPredictionFingerprint(activeTrack, knownSlot, cards)
     }
 
@@ -645,6 +742,7 @@ class RaceAutoSessionCoordinator(
             roadAnalysisMode = roadAnalysisMode,
             ongoingSegments = ongoingSegments,
             upcomingRoadPrediction = upcomingRoadPrediction,
+            discoveredTechniques = discoveredTechniques,
             roundsTrained = snap.roundsTrained,
             correctPredictions = snap.correctPredictions,
             accuracyPct = acc,

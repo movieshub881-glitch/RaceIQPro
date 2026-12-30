@@ -76,6 +76,13 @@ class OverlayCaptureService : Service() {
         prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         coordinator = RaceAutoSessionCoordinator(app.engine)
+        serviceScope.launch {
+            app.repository.dataFlow.collect { saved ->
+                synchronized(coordinatorLock) {
+                    coordinator.syncHistory(saved.history)
+                }
+            }
+        }
         screenCaptureController = ScreenCaptureController(applicationContext) {
             onProjectionRevoked()
         }

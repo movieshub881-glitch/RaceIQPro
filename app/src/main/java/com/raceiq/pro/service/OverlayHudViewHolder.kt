@@ -65,6 +65,7 @@ internal class OverlayHudViewHolder(
     private val verdictTitle: TextView
     private val verdictReason: TextView
     private val valueBetText: TextView
+    private val psychText: TextView
 
     private data class CarRowViews(
         val container: LinearLayout,
@@ -275,9 +276,17 @@ internal class OverlayHudViewHolder(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
         }
+        psychText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
         verdictBanner.addView(verdictTitle)
         verdictBanner.addView(verdictReason)
         verdictBanner.addView(valueBetText)
+        verdictBanner.addView(psychText)
         bodyContent.addView(verdictBanner)
         bodyContent.addView(spaceVertical(dp(6)))
 
@@ -424,6 +433,7 @@ internal class OverlayHudViewHolder(
             verdictTitle.setTextColor(COLOR_TEXT_PRIMARY)
             verdictReason.text = state.statusMessage
             valueBetText.visibility = View.GONE
+            psychText.visibility = View.GONE
         } else {
             val (bg, stroke, titleColor, badge) = when (pred.verdict) {
                 VerdictType.HIGH_CONFIDENCE -> Quad(0xFF0B2E26.toInt(), COLOR_GREEN, COLOR_GREEN, "HIGH")
@@ -441,6 +451,21 @@ internal class OverlayHudViewHolder(
                 valueBetText.text = "ভ্যালু: ${pred.valueBetVehicle.label} (EV ${String.format(Locale.US, "%.2f", pred.valueBetEv)}x)"
             } else {
                 valueBetText.visibility = View.GONE
+            }
+
+            val psych = pred.psychologyReport
+            val activeRule = pred.activeTechniques.firstOrNull {
+                it.status == com.raceiq.pro.engine.TechniqueStatus.ACTIVE && it.appliesToCurrentRace
+            }
+            val topSignal = psych?.signals?.firstOrNull()
+            if (topSignal != null || activeRule != null) {
+                psychText.visibility = View.VISIBLE
+                val sigLabel = topSignal?.title ?: psych?.regimeLabel.orEmpty()
+                val ruleTag = activeRule?.let { " • রুল: ${it.title}" }.orEmpty()
+                val biasScore = psych?.crowdIrrationalityScore?.let { " (বায়াস $it%)" }.orEmpty()
+                psychText.text = "সাইকো: $sigLabel$biasScore$ruleTag"
+            } else {
+                psychText.visibility = View.GONE
             }
         }
 

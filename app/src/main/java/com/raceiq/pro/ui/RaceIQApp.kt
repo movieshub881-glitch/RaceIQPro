@@ -107,11 +107,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.raceiq.pro.engine.CarPrediction
+import com.raceiq.pro.engine.DiscoveredTechnique
 import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.PredictionResult
+import com.raceiq.pro.engine.PsychologySignalType
 import com.raceiq.pro.engine.RoundHistoryEntry
 import com.raceiq.pro.engine.SpeedAggregationMode
 import com.raceiq.pro.engine.SpeedMatrix
+import com.raceiq.pro.engine.TechniqueStatus
 import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
 import com.raceiq.pro.engine.Vehicle
@@ -363,6 +366,12 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         if (prediction != null) {
             item {
                 PredictionResultCard(result = prediction)
+            }
+            item {
+                PsychologyAndTechniquesCard(
+                    result = prediction,
+                    allTechniques = state.discoveredTechniques
+                )
             }
             item {
                 PostRaceTrainingCard(
@@ -1467,6 +1476,356 @@ private fun PredictionResultCard(result: PredictionResult) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PsychologyAndTechniquesCard(
+    result: PredictionResult,
+    allTechniques: List<DiscoveredTechnique>
+) {
+    val report = result.psychologyReport
+    val currentTechniques = result.activeTechniques.filter { it.appliesToCurrentRace }
+    if (report == null && currentTechniques.isEmpty()) return
+
+    val score = report?.crowdIrrationalityScore ?: 0
+    val barColor = when {
+        score >= 65 -> RaceIQColors.SkipRed
+        score >= 38 -> RaceIQColors.UpsetAlert
+        else -> RaceIQColors.HighConfidence
+    }
+
+    SectionCard(title = "ক্রাউড সাইকোলজি ও লজিক্যাল প্যাটার্ন") {
+        if (report != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Psychology,
+                        contentDescription = null,
+                        tint = RaceIQColors.SecondaryIndigo,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = report.regimeLabel,
+                        color = RaceIQColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = barColor.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, barColor.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "বায়াস $score/100",
+                        color = barColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(RaceIQColors.SurfaceElevated)
+            ) {
+                val fraction = (score.coerceIn(0, 100) / 100f).coerceAtLeast(0.04f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(barColor)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val favLabel = buildString {
+                    append(report.crowdFavorite?.label ?: "নেই")
+                    report.crowdFavoriteSharePct?.let { append(" (${it.roundToInt()}%)") }
+                }
+                StatPill("ক্রাউড ফেভ", favLabel, Modifier.weight(1f))
+                StatPill(
+                    "ভ্যালু টার্গেট",
+                    report.contrarianTarget?.label ?: "—",
+                    Modifier.weight(1f)
+                )
+                StatPill(
+                    "লেট মানি",
+                    report.lateSmartMoneyVehicle?.label ?: "—",
+                    Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                text = report.tacticalSummary,
+                color = RaceIQColors.TextSecondary,
+                fontSize = 12.sp
+            )
+
+            if (report.signals.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    report.signals.forEach { signal ->
+                        val signalColor = when (signal.type) {
+                            PsychologySignalType.ANCHORING_BAIT_TRAP,
+                            PsychologySignalType.EXTREME_HERD_BUBBLE,
+                            PsychologySignalType.LATE_RETAIL_FOMO_SPIKE -> RaceIQColors.UpsetAlert
+                            PsychologySignalType.NEGLECTED_ALL_TERRAIN_SLEEPER,
+                            PsychologySignalType.LATE_SMART_MONEY_INFLOW -> RaceIQColors.HighConfidence
+                            PsychologySignalType.CHALK_STREAK_OVERCONFIDENCE,
+                            PsychologySignalType.UPSET_VARIANCE_REGIME -> RaceIQColors.SecondaryIndigo
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RaceIQColors.SurfaceElevated)
+                                .border(
+                                    1.dp,
+                                    signalColor.copy(alpha = 0.32f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = signal.title,
+                                    color = signalColor,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                val nudgeText = if (signal.targetVehicle != null && kotlin.math.abs(signal.probabilityNudgePct) >= 0.1) {
+                                    val sign = if (signal.probabilityNudgePct >= 0) "+" else ""
+                                    "${signal.targetVehicle.label} $sign${fmt1(signal.probabilityNudgePct)}%"
+                                } else {
+                                    "বায়াস ${fmt1(signal.biasSeverityPct)}%"
+                                }
+                                Text(
+                                    text = nudgeText,
+                                    color = RaceIQColors.PrimaryCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                text = signal.reasoning,
+                                color = RaceIQColors.TextPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (currentTechniques.isNotEmpty()) {
+            HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoGraph,
+                    contentDescription = null,
+                    tint = RaceIQColors.PrimaryCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "এই রেসে শনাক্ত করা লজিক্যাল টেকনিক (${currentTechniques.size})",
+                    color = RaceIQColors.TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                currentTechniques.forEach { technique ->
+                    TechniqueRowCard(technique = technique)
+                }
+            }
+        } else if (allTechniques.isNotEmpty()) {
+            HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+            Text(
+                text = "ইঞ্জিন মোট ${allTechniques.size}টি প্যাটার্ন পর্যবেক্ষণ করছে — বিস্তারিত দেখতে 'লার্নিং' ট্যাব খুলুন।",
+                color = RaceIQColors.TextMuted,
+                fontSize = 11.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun AiPatternLabCard(techniques: List<DiscoveredTechnique>) {
+    val activeCount = techniques.count { it.status == TechniqueStatus.ACTIVE }
+    val testingCount = techniques.count { it.status == TechniqueStatus.TESTING }
+    val observingCount = techniques.count { it.status == TechniqueStatus.OBSERVING }
+
+    SectionCard(title = "AI লজিক, প্যাটার্ন ও সাইকোলজি ল্যাব") {
+        Text(
+            text = "প্রতিটি সেভ করা রেস থেকে ইঞ্জিন নিজেই হাইপোথিসিস যাচাই করে প্রমাণিত লজিক্যাল টেকনিক 'সক্রিয়' করে এবং লাইভ প্রেডিকশনে কাজে লাগায়।",
+            color = RaceIQColors.TextSecondary,
+            fontSize = 12.sp
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            StatPill("সক্রিয় টেকনিক", "$activeCount", Modifier.weight(1f))
+            StatPill("পরীক্ষাধীন", "$testingCount", Modifier.weight(1f))
+            StatPill("পর্যবেক্ষণ", "$observingCount", Modifier.weight(1f))
+        }
+
+        if (techniques.isEmpty()) {
+            Text(
+                text = "এখনো যথেষ্ট ডেটা নেই — কয়েকটি রাউন্ড সেভ করলেই এখানে প্যাটার্ন তৈরি হবে।",
+                color = RaceIQColors.TextSecondary,
+                fontSize = 13.sp
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                techniques.forEach { technique ->
+                    TechniqueRowCard(technique = technique)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TechniqueRowCard(technique: DiscoveredTechnique) {
+    val (statusLabel, statusColor) = when (technique.status) {
+        TechniqueStatus.ACTIVE -> "সক্রিয়" to RaceIQColors.HighConfidence
+        TechniqueStatus.TESTING -> "পরীক্ষাধীন" to RaceIQColors.UpsetAlert
+        TechniqueStatus.OBSERVING -> "পর্যবেক্ষণ" to RaceIQColors.TextSecondary
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(RaceIQColors.SurfaceElevated)
+            .border(
+                1.dp,
+                if (technique.appliesToCurrentRace) RaceIQColors.PrimaryCyan.copy(alpha = 0.45f)
+                else RaceIQColors.SurfaceBorder,
+                RoundedCornerShape(10.dp)
+            )
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Surface(
+                color = statusColor.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = statusLabel,
+                    color = statusColor,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+            Surface(
+                color = RaceIQColors.SurfaceCard,
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = technique.categoryLabel,
+                    color = RaceIQColors.PrimaryCyan,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+            if (technique.appliesToCurrentRace) {
+                Surface(
+                    color = RaceIQColors.HighConfidence.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "চলমান রেসে প্রযোজ্য",
+                        color = RaceIQColors.HighConfidence,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = technique.title,
+            color = RaceIQColors.TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp
+        )
+        Text(
+            text = "লজিক: ${technique.logicalRule}",
+            color = RaceIQColors.PrimaryCyan,
+            fontSize = 11.sp
+        )
+        Text(
+            text = technique.hypothesisReason,
+            color = RaceIQColors.TextSecondary,
+            fontSize = 11.sp
+        )
+
+        val liftSign = if (technique.empiricalLiftPct >= 0.0) "+" else ""
+        val proofText = if (technique.evidenceTrials > 0) {
+            "প্রমাণ: ${technique.evidenceHits}/${technique.evidenceTrials} (${fmt1(technique.winRatePct)}%) • বেসলাইন ${fmt1(technique.baselineRatePct)}% • লিফট $liftSign${fmt1(technique.empiricalLiftPct)}%"
+        } else {
+            "প্রমাণ: ০ রাউন্ড (ডেটা সংগ্রহ চলছে)"
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = proofText,
+                color = RaceIQColors.TextMuted,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (technique.status == TechniqueStatus.ACTIVE && kotlin.math.abs(technique.probabilityNudgePct) >= 0.1) {
+                val nSign = if (technique.probabilityNudgePct >= 0.0) "+" else ""
+                Text(
+                    text = "$nSign${fmt1(technique.probabilityNudgePct)}%",
+                    color = RaceIQColors.HighConfidence,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun CarPredictionRow(rank: Int, car: CarPrediction, isTop: Boolean) {
     val barColor = if (isTop) RaceIQColors.PrimaryCyan else RaceIQColors.SecondaryIndigo
@@ -1954,6 +2313,10 @@ private fun LearningScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         }
 
         item {
+            AiPatternLabCard(techniques = state.discoveredTechniques)
+        }
+
+        item {
             SectionCard(title = "সাম্প্রতিক রেস হিস্ট্রি (${state.history.size})") {
                 if (state.history.isEmpty()) {
                     Text(
@@ -2033,6 +2396,20 @@ private fun HistoryItemRow(entry: RoundHistoryEntry) {
                 color = RaceIQColors.TextSecondary,
                 fontSize = 12.sp
             )
+            val psychTags = buildList {
+                entry.actualWinnerOdds?.let { add("জয়ী অডস ${fmt1(it)}x") }
+                if (entry.hadBaitTrap) add("বেইট ট্র্যাপ")
+                val cf = entry.crowdFavorite
+                if (cf != null && cf != entry.actualWinner) add("আপসেট vs ${cf.label}")
+                entry.lateMoverVehicle?.let { add("লেট মানি: ${it.label}") }
+            }
+            if (psychTags.isNotEmpty()) {
+                Text(
+                    text = psychTags.joinToString(" • "),
+                    color = RaceIQColors.PrimaryCyan,
+                    fontSize = 11.sp
+                )
+            }
         }
         Surface(
             color = badgeColor.copy(alpha = 0.18f),

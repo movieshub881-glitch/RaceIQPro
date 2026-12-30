@@ -1,5 +1,7 @@
 package com.raceiq.pro.engine
 
+import com.raceiq.pro.intelligence.GamePsychologyAnalyzer
+import com.raceiq.pro.intelligence.StrategyPatternMiner
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.random.Random
@@ -468,6 +470,23 @@ class RaceIQEngine(
         }
     }
 
+    fun mineDiscoveredTechniques(history: List<RoundHistoryEntry>): List<DiscoveredTechnique> {
+        val dummyReport = PsychologyReport(
+            regimeLabel = "হিস্ট্রি বিশ্লেষণ",
+            crowdIrrationalityScore = 0,
+            tacticalSummary = ""
+        )
+        return StrategyPatternMiner.evaluate(
+            history = history,
+            snapshot = snapshot(),
+            entries = emptyList(),
+            baseRankedCars = emptyList(),
+            knownTrack = null,
+            unknownTrackPct = 0.0,
+            psychologyReport = dummyReport
+        )
+    }
+
     /**
      * Chamet Race-এর বাস্তব ৩-স্লট ট্র্যাক মডেল অনুযায়ী প্রেডিকশন:
      * ১টি দৃশ্যমান স্লট + ২টি স্বাধীন ??? স্লট (লাইভ রোড % শেখা থাকলে স্লট গড় % সমন্বয় করে)
@@ -478,7 +497,9 @@ class RaceIQEngine(
         simulations: Int = 3000,
         minKnownFraction: Double = CHAMET_MIN_KNOWN_FRACTION,
         maxKnownFraction: Double = CHAMET_MAX_KNOWN_FRACTION,
-        knownSlot: TrackSlot? = null
+        knownSlot: TrackSlot? = null,
+        history: List<RoundHistoryEntry> = emptyList(),
+        poolDynamics: List<PoolDynamicsEntry> = emptyList()
     ): PredictionResult {
         validateEntriesAndSimulations(entries, simulations)
         require(minKnownFraction > 0.0 && maxKnownFraction <= 0.90 && minKnownFraction <= maxKnownFraction) {
@@ -548,14 +569,19 @@ class RaceIQEngine(
             unknownPctDisplay = avgUnknownPct,
             state = state,
             winCounts = winCounts,
-            speedSums = speedSums
+            speedSums = speedSums,
+            knownTrack = knownTrack,
+            history = history,
+            poolDynamics = poolDynamics
         )
     }
 
     fun predict(
         entries: List<RaceEntry>,
         visibleSegments: Map<TrackType, Double>,
-        simulations: Int = 1000
+        simulations: Int = 1000,
+        history: List<RoundHistoryEntry> = emptyList(),
+        poolDynamics: List<PoolDynamicsEntry> = emptyList()
     ): PredictionResult {
         validateEntriesAndSimulations(entries, simulations)
 
@@ -620,7 +646,10 @@ class RaceIQEngine(
             unknownPctDisplay = unknownPct * 100.0,
             state = state,
             winCounts = winCounts,
-            speedSums = speedSums
+            speedSums = speedSums,
+            knownTrack = primaryVisible,
+            history = history,
+            poolDynamics = poolDynamics
         )
     }
 
@@ -673,7 +702,10 @@ class RaceIQEngine(
         unknownPctDisplay: Double,
         state: EngineSnapshot,
         winCounts: Map<Vehicle, Int>,
-        speedSums: Map<Vehicle, Double>
+        speedSums: Map<Vehicle, Double>,
+        knownTrack: TrackType? = null,
+        history: List<RoundHistoryEntry> = emptyList(),
+        poolDynamics: List<PoolDynamicsEntry> = emptyList()
     ): PredictionResult {
         val impliedProbsByVehicle = computeImpliedMarketProbs(entries)
         val hasMarketSignals = impliedProbsByVehicle.size == entries.size
@@ -697,7 +729,7 @@ class RaceIQEngine(
         }
 
         val blendedTotal = rawPredictions.sumOf { it.blendedProb }.takeIf { it > 0.0 } ?: 1.0
-        val ranked = rawPredictions.map { item ->
+        val baseRanked = rawPredictions.map { item ->
             val finalPct = (item.blendedProb / blendedTotal) * 100.0
             val mathPct = item.mathProb * 100.0
             val impliedPct = item.impliedProb?.times(100.0)
@@ -721,6 +753,59 @@ class RaceIQEngine(
                 .thenByDescending { it.expectedSpeed }
         )
 
+        val psychologyReport = GamePsychologyAnalyzer.analyze(
+            entries = entries,
+            baseRankedCars = baseRanked,
+            knownTrack = knownTrack,
+            unknownTrackPct = unknownPctDisplay,
+            poolDynamics = poolDynamics,
+            history = history
+        )
+        val techniques = StrategyPatternMiner.evaluate(
+            history = history,
+            snapshot = state,
+            entries = entries,
+            baseRankedCars = baseRanked,
+            knownTrack = knownTrack,
+            unknownTrackPct = unknownPctDisplay,
+            psychologyReport = psychologyReport,
+            poolDynamics = poolDynamics
+        )
+
+        // শুধুমাত্র যাচাইকৃত ACTIVE টেকনিক (এবং প্রমাণিত স্মার্ট-মানি শিফট) সীমিত (±৭.৫%) সমন্বয় প্রয়োগ করে
+        val nudges = entries.associate { it.vehicle to 0.0 }.toMutableMap()
+        techniques.filter { it.status == TechniqueStatus.ACTIVE && it.appliesToCurrentRace }.forEach { tech ->
+            tech.favoredVehicle?.let { v ->
+                nudges[v] = (nudges[v] ?: 0.0) + tech.probabilityNudgePct
+            }
+            tech.penalizedVehicle?.let { v ->
+                nudges[v] = (nudges[v] ?: 0.0) - (tech.probabilityNudgePct * 0.65)
+            }
+        }
+        if (poolDynamics.isNotEmpty()) {
+            psychologyReport.lateSmartMoneyVehicle?.let { v ->
+                nudges[v] = (nudges[v] ?: 0.0) + 1.5
+            }
+        }
+
+        val hasActiveNudge = nudges.values.any { abs(it) > 1e-6 }
+        val ranked = if (!hasActiveNudge) {
+            baseRanked
+        } else {
+            val shifted = baseRanked.map { car ->
+                val rawShift = (nudges[car.vehicle] ?: 0.0).coerceIn(-7.5, 7.5)
+                car to (car.winProbabilityPct + rawShift).coerceAtLeast(1.0)
+            }
+            val totalShifted = shifted.sumOf { it.second }.takeIf { it > 0.0 } ?: 100.0
+            shifted.map { (car, adjusted) ->
+                car.copy(winProbabilityPct = (adjusted / totalShifted) * 100.0)
+            }.sortedWith(
+                compareByDescending<CarPrediction> { it.winProbabilityPct }
+                    .thenByDescending { it.mathWinProbabilityPct }
+                    .thenByDescending { it.expectedSpeed }
+            )
+        }
+
         val mathRanked = ranked.sortedByDescending { it.mathWinProbabilityPct }
         val mathLeader = mathRanked[0].vehicle
         val mathMargin = abs(mathRanked[0].mathWinProbabilityPct - mathRanked[1].mathWinProbabilityPct)
@@ -737,34 +822,39 @@ class RaceIQEngine(
             }
             .maxByOrNull { it.expectedValue ?: 0.0 }
 
+        val activeRuleTag = techniques
+            .firstOrNull { it.status == TechniqueStatus.ACTIVE && it.appliesToCurrentRace && it.favoredVehicle != null }
+            ?.let { " [${it.title}]" }
+            .orEmpty()
+
         val (verdict, pick, reason) = when {
             margin < SKIP_MARGIN_THRESHOLD_PCT -> Triple(
                 VerdictType.SKIP,
                 null,
                 if (bestValueCar != null) {
-                    "ব্যবধান খুব কম (${formatPct(margin)}%) — সরাসরি পিক ঝুঁকিপূর্ণ; তবে ${bestValueCar.vehicle.label}-এ ভ্যালু রয়েছে (EV ${format2(bestValueCar.expectedValue!!)}x)"
+                    "ব্যবধান খুব কম (${formatPct(margin)}%) — সরাসরি পিক ঝুঁকিপূর্ণ; তবে ${bestValueCar.vehicle.label}-এ ভ্যালু রয়েছে (EV ${format2(bestValueCar.expectedValue!!)}x)$activeRuleTag"
                 } else {
-                    "ব্যবধান খুব কম (${formatPct(margin)}%) — ঝুঁকি এড়িয়ে যান"
+                    "ব্যবধান খুব কম (${formatPct(margin)}%) — ঝুঁকি এড়িয়ে যান$activeRuleTag"
                 }
             )
             crowdFavorite != null && crowdFavorite != mathLeader -> Triple(
                 VerdictType.UPSET_ALERT,
                 top.vehicle,
                 if (top.vehicle == mathLeader) {
-                    "ম্যাথ এগিয়ে রাখছে ${mathLeader.label}, কিন্তু ক্রাউড ${crowdFavorite.label}-এ (লিড ${formatPct(margin)}%)"
+                    "ম্যাথ এগিয়ে রাখছে ${mathLeader.label}, কিন্তু ক্রাউড ${crowdFavorite.label}-এ (লিড ${formatPct(margin)}%)$activeRuleTag"
                 } else {
-                    "অডসের চাপে ${top.vehicle.label} এগিয়ে, কিন্তু স্পিড ম্যাথে এগিয়ে ${mathLeader.label} (লিড ${formatPct(margin)}%)"
+                    "অডসের চাপে ${top.vehicle.label} এগিয়ে, কিন্তু স্পিড ম্যাথে এগিয়ে ${mathLeader.label} (লিড ${formatPct(margin)}%)$activeRuleTag"
                 }
             )
             crowdFavorite != null -> Triple(
                 VerdictType.HIGH_CONFIDENCE,
                 top.vehicle,
-                "স্পিড ম্যাথ ও অডস দুটোই ${top.vehicle.label}-এর পক্ষে (${formatPct(margin)}% লিড)"
+                "স্পিড ম্যাথ ও অডস দুটোই ${top.vehicle.label}-এর পক্ষে (${formatPct(margin)}% লিড)$activeRuleTag"
             )
             else -> Triple(
                 VerdictType.HIGH_CONFIDENCE,
                 top.vehicle,
-                "স্পিড ম্যাথ অনুযায়ী ${top.vehicle.label} স্পষ্ট এগিয়ে (${formatPct(margin)}% লিড)"
+                "স্পিড ম্যাথ অনুযায়ী ${top.vehicle.label} স্পষ্ট এগিয়ে (${formatPct(margin)}% লিড)$activeRuleTag"
             )
         }
 
@@ -780,7 +870,9 @@ class RaceIQEngine(
             valueBetVehicle = bestValueCar?.vehicle,
             valueBetEv = bestValueCar?.expectedValue,
             reason = reason,
-            rankedCars = ranked
+            rankedCars = ranked,
+            psychologyReport = psychologyReport,
+            activeTechniques = techniques
         )
     }
 

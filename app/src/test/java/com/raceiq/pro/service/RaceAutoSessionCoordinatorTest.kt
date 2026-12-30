@@ -269,4 +269,65 @@ class RaceAutoSessionCoordinatorTest {
             engine.snapshot().transitionCounts[TrackType.DESERT]?.get(TrackType.POTHOLES)
         )
     }
+
+    @Test
+    fun tracksLateSmartMoneyPoolDriftAndSavesPsychologyHistoryMetadata() {
+        val engine = RaceIQEngine(Random(17))
+        val coordinator = RaceAutoSessionCoordinator(engine)
+
+        // ফ্রেম ১: Expressway দেখে ক্রাউড Supercar (৭৫M, 1.15x)-এ ঝাঁপিয়ে পড়েছে (Anchoring Bait Trap)
+        val initialCards = listOf(
+            ParsedVehicleCard(0, Vehicle.ORV, 9.0, 3.5, 4.0),
+            ParsedVehicleCard(1, Vehicle.MONSTER_TRUCK, 14.0, 4.5, 3.0),
+            ParsedVehicleCard(2, Vehicle.SUPERCAR, 1.15, 2.0, 75.0)
+        )
+        coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                cards = initialCards
+            ),
+            nowMillis = 1_000L
+        )
+
+        // ফ্রেম ২: কাউন্টডাউনের শেষ দিকে অল-টেরেইন ORV-তে বড় নতুন পুল (+20M) ও অডস 9.0 -> 2.8 নেমে এসেছে
+        val lateDriftCards = listOf(
+            ParsedVehicleCard(0, Vehicle.ORV, 2.8, 3.5, 24.0),
+            ParsedVehicleCard(1, Vehicle.MONSTER_TRUCK, 14.0, 4.5, 3.0),
+            ParsedVehicleCard(2, Vehicle.SUPERCAR, 1.25, 2.0, 78.0)
+        )
+        val drifted = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                cards = lateDriftCards
+            ),
+            nowMillis = 4_500L
+        )
+
+        val report = drifted.overlayState.prediction?.psychologyReport
+        assertNotNull(report)
+        assertEquals(Vehicle.ORV, report?.lateSmartMoneyVehicle)
+        assertTrue(drifted.overlayState.discoveredTechniques.isNotEmpty())
+
+        // ফ্রেম ৩: ফলাফল ব্যানার ("ORV won") -> রিচ সাইকোলজি হিস্ট্রি সেভ হবে
+        val won = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.EXPRESSWAY,
+                knownSlot = TrackSlot.LEFT,
+                cards = lateDriftCards,
+                detectedWinner = Vehicle.ORV,
+                hasOutcomeBanner = true
+            ),
+            nowMillis = 11_000L
+        )
+
+        val logged = won.newHistoryEntry
+        assertNotNull(logged)
+        logged!!
+        assertEquals(Vehicle.SUPERCAR, logged.crowdFavorite)
+        assertEquals(Vehicle.ORV, logged.lateMoverVehicle)
+        assertEquals(2.8, logged.actualWinnerOdds!!, 1e-6)
+        assertTrue(logged.hadBaitTrap)
+    }
 }

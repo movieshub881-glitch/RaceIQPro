@@ -44,6 +44,6 @@ class EnginePreferencesRepository(private val context: Context) : EngineStorage 
     }
 
     companion object {
-        const val MAX_HISTORY_ITEMS = 50
+        const val MAX_HISTORY_ITEMS = 100
     }
 }

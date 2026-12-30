@@ -69,6 +69,7 @@ data class RaceIQUiState(
     val history: List<RoundHistoryEntry> = emptyList(),
     val ongoingRoadSegments: List<AnalyzedRoadSegment> = emptyList(),
     val upcomingRoadPrediction: UpcomingRoadPrediction? = null,
+    val discoveredTechniques: List<com.raceiq.pro.engine.DiscoveredTechnique> = emptyList(),
     val liveOverlay: LiveOverlayState = LiveOverlayState()
 ) {
     val knownTotalPct: Int get() = trackPercents.values.sum().coerceIn(0, 100)
@@ -91,10 +92,12 @@ class RaceIQViewModel(
         viewModelScope.launch {
             storage.dataFlow.collect { saved ->
                 engine.restore(saved.snapshot)
+                val mined = engine.mineDiscoveredTechniques(saved.history)
                 _uiState.update { current ->
                     current.copy(
                         engineSnapshot = engine.snapshot(),
                         history = saved.history,
+                        discoveredTechniques = current.liveOverlay.discoveredTechniques.takeIf { it.isNotEmpty() } ?: mined,
                         upcomingRoadPrediction = current.liveOverlay.upcomingRoadPrediction
                             ?: engine.predictUpcomingRoads(current.chametKnownTrack, current.chametKnownSlot)
                     )
@@ -336,12 +339,16 @@ class RaceIQViewModel(
             val forecast = overlay.upcomingRoadPrediction
                 ?: current.upcomingRoadPrediction
                 ?: engine.predictUpcomingRoads(current.chametKnownTrack, current.chametKnownSlot)
+            val techniques = overlay.discoveredTechniques.takeIf { it.isNotEmpty() }
+                ?: overlay.prediction?.activeTechniques?.takeIf { it.isNotEmpty() }
+                ?: current.discoveredTechniques
 
             if (!shouldSyncRaceData) {
                 current.copy(
                     liveOverlay = overlay,
                     ongoingRoadSegments = overlay.ongoingSegments,
-                    upcomingRoadPrediction = forecast
+                    upcomingRoadPrediction = forecast,
+                    discoveredTechniques = techniques
                 )
             } else {
                 val nextSlots = if (overlay.cards.isNotEmpty()) {
@@ -364,6 +371,7 @@ class RaceIQViewModel(
                     trackPercents = nextTrackPercents,
                     ongoingRoadSegments = ongoing,
                     upcomingRoadPrediction = forecast,
+                    discoveredTechniques = techniques,
                     prediction = overlay.prediction ?: current.prediction,
                     selectedActualWinner = overlay.detectedWinner
                         ?: overlay.prediction?.primaryPick
@@ -446,6 +454,8 @@ class RaceIQViewModel(
         val knownTrack = snapshotState.chametKnownTrack
         val visibleFractions = snapshotState.trackPercents.mapValues { (_, pct) -> pct / 100.0 }
 
+        val currentHistory = snapshotState.history
+
         _uiState.update { it.copy(isSimulating = true, inputError = null) }
 
         viewModelScope.launch {
@@ -455,12 +465,14 @@ class RaceIQViewModel(
                         entries = parsedEntries,
                         knownTrack = knownTrack,
                         simulations = sims,
-                        knownSlot = snapshotState.chametKnownSlot
+                        knownSlot = snapshotState.chametKnownSlot,
+                        history = currentHistory
                     )
                     PredictionInputMode.CUSTOM_SEGMENTS -> engine.predict(
                         entries = parsedEntries,
                         visibleSegments = visibleFractions,
-                        simulations = sims
+                        simulations = sims,
+                        history = currentHistory
                     )
                 }
             }
@@ -472,6 +484,7 @@ class RaceIQViewModel(
                 it.copy(
                     isSimulating = false,
                     prediction = result,
+                    discoveredTechniques = result.activeTechniques,
                     selectedActualWinner = result.primaryPick ?: result.mathLeader,
                     selectedHiddenTrack = suggestedHidden,
                     outcomeSavedForCurrentPrediction = false,
@@ -526,6 +539,8 @@ class RaceIQViewModel(
         }
 
         val updatedSnapshot = engine.snapshot()
+        val psych = prediction.psychologyReport
+        val winnerOdds = state.slots.firstOrNull { it.vehicle == winner }?.oddsText?.toDoubleOrNull()
         val newEntry = RoundHistoryEntry(
             id = System.nanoTime(),
             timestampMillis = System.currentTimeMillis(),
@@ -536,10 +551,18 @@ class RaceIQViewModel(
             actualWinner = winner,
             verdict = prediction.verdict,
             confidenceMarginPct = prediction.confidenceMarginPct,
-            wasCorrect = prediction.primaryPick != null && prediction.primaryPick == winner
+            wasCorrect = prediction.primaryPick != null && prediction.primaryPick == winner,
+            observedSegments = state.ongoingRoadSegments,
+            crowdFavorite = psych?.crowdFavorite,
+            crowdFavoriteSharePct = psych?.crowdFavoriteSharePct,
+            mathLeader = prediction.mathLeader,
+            actualWinnerOdds = winnerOdds,
+            lateMoverVehicle = psych?.lateSmartMoneyVehicle,
+            hadBaitTrap = psych?.signals?.any { it.type == com.raceiq.pro.engine.PsychologySignalType.ANCHORING_BAIT_TRAP } == true
         )
         val updatedHistory = (listOf(newEntry) + state.history)
             .take(EnginePreferencesRepository.MAX_HISTORY_ITEMS)
+        val updatedTechniques = engine.mineDiscoveredTechniques(updatedHistory)
 
         viewModelScope.launch {
             storage.save(updatedSnapshot, updatedHistory)
@@ -547,8 +570,9 @@ class RaceIQViewModel(
                 it.copy(
                     engineSnapshot = updatedSnapshot,
                     history = updatedHistory,
+                    discoveredTechniques = updatedTechniques,
                     outcomeSavedForCurrentPrediction = true,
-                    outcomeRecordedMessage = "ফলাফল সেভ হয়েছে — ইঞ্জিন নতুন ডেটা থেকে শিখে নিয়েছে!"
+                    outcomeRecordedMessage = "ফলাফল সেভ হয়েছে — ইঞ্জিন নতুন ডেটা ও সাইকোলজি থেকে শিখেছে!"
                 )
             }
         }
@@ -567,12 +591,20 @@ class RaceIQViewModel(
     fun resetLearning() {
         engine.reset()
         val updatedSnapshot = engine.snapshot()
+        val updatedTechniques = engine.mineDiscoveredTechniques(emptyList())
+        val updatedForecast = engine.predictUpcomingRoads(
+            knownTrack = _uiState.value.chametKnownTrack,
+            knownSlot = _uiState.value.chametKnownSlot
+        )
         viewModelScope.launch {
             storage.save(updatedSnapshot, emptyList())
             _uiState.update {
                 it.copy(
                     engineSnapshot = updatedSnapshot,
                     history = emptyList(),
+                    discoveredTechniques = updatedTechniques,
+                    upcomingRoadPrediction = updatedForecast,
+                    ongoingRoadSegments = emptyList(),
                     outcomeSavedForCurrentPrediction = false,
                     outcomeRecordedMessage = null
                 )

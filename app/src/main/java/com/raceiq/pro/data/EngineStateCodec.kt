@@ -167,6 +167,14 @@ object EngineStateCodec {
             val segsEncoded = item.observedSegments.joinToString(",") { seg ->
                 "${seg.slotIndex}:${seg.trackType.name}:${seg.percentage}"
             }
+            val metaEncoded = listOf(
+                item.crowdFavorite?.name ?: "NONE",
+                item.crowdFavoriteSharePct?.toString() ?: "NONE",
+                item.mathLeader?.name ?: "NONE",
+                item.actualWinnerOdds?.toString() ?: "NONE",
+                item.lateMoverVehicle?.name ?: "NONE",
+                item.hadBaitTrap.toString()
+            ).joinToString(",")
             listOf(
                 item.id.toString(),
                 item.timestampMillis.toString(),
@@ -178,7 +186,8 @@ object EngineStateCodec {
                 item.confidenceMarginPct.toString(),
                 item.wasCorrect.toString(),
                 item.hiddenTrack2?.name ?: "NONE",
-                segsEncoded
+                segsEncoded,
+                metaEncoded
             ).joinToString("|")
         }
     }
@@ -190,7 +199,7 @@ object EngineStateCodec {
             .mapNotNull { line ->
                 runCatching {
                     val p = line.split("|")
-                    if (p.size !in 9..11) return@mapNotNull null
+                    if (p.size !in 9..12) return@mapNotNull null
                     val segments = if (p.size >= 11 && p[10].isNotBlank()) {
                         p[10].split(",").mapNotNull { segToken ->
                             val s = segToken.split(":", limit = 3)
@@ -210,6 +219,21 @@ object EngineStateCodec {
                     } else {
                         emptyList()
                     }
+
+                    val meta = if (p.size >= 12 && p[11].isNotBlank()) p[11].split(",", limit = 6) else emptyList()
+                    val crowdFav = meta.getOrNull(0)?.takeIf { it != "NONE" && it.isNotBlank() }?.let {
+                        runCatching { Vehicle.valueOf(it) }.getOrNull()
+                    }
+                    val crowdShare = meta.getOrNull(1)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+                    val mathLeader = meta.getOrNull(2)?.takeIf { it != "NONE" && it.isNotBlank() }?.let {
+                        runCatching { Vehicle.valueOf(it) }.getOrNull()
+                    }
+                    val winnerOdds = meta.getOrNull(3)?.takeIf { it != "NONE" }?.toDoubleOrNull()
+                    val lateMover = meta.getOrNull(4)?.takeIf { it != "NONE" && it.isNotBlank() }?.let {
+                        runCatching { Vehicle.valueOf(it) }.getOrNull()
+                    }
+                    val hadTrap = meta.getOrNull(5)?.toBooleanStrictOrNull() ?: false
+
                     RoundHistoryEntry(
                         id = p[0].toLong(),
                         timestampMillis = p[1].toLong(),
@@ -221,7 +245,13 @@ object EngineStateCodec {
                         verdict = VerdictType.valueOf(p[6]),
                         confidenceMarginPct = p[7].toDouble(),
                         wasCorrect = p[8].toBooleanStrict(),
-                        observedSegments = segments
+                        observedSegments = segments,
+                        crowdFavorite = crowdFav,
+                        crowdFavoriteSharePct = crowdShare,
+                        mathLeader = mathLeader,
+                        actualWinnerOdds = winnerOdds,
+                        lateMoverVehicle = lateMover,
+                        hadBaitTrap = hadTrap
                     )
                 }.getOrNull()
             }

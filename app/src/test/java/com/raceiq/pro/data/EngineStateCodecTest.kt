@@ -130,4 +130,43 @@ class EngineStateCodecTest {
         val decodedHistory = EngineStateCodec.decodeHistory(EngineStateCodec.encodeHistory(listOf(entry)))
         assertEquals(listOf(entry), decodedHistory)
     }
+
+    @Test
+    fun psychologyHistoryMetadataRoundTripsAndReadsLegacyFormat() {
+        val richEntry = RoundHistoryEntry(
+            id = 321L,
+            timestampMillis = 1700001234000L,
+            primaryVisibleTrack = TrackType.DESERT,
+            hiddenTrack = TrackType.POTHOLES,
+            hiddenTrack2 = TrackType.BUMPY,
+            predictedWinner = Vehicle.ATV,
+            actualWinner = Vehicle.ATV,
+            verdict = VerdictType.UPSET_ALERT,
+            confidenceMarginPct = 18.4,
+            wasCorrect = true,
+            observedSegments = listOf(
+                com.raceiq.pro.engine.AnalyzedRoadSegment(0, TrackType.POTHOLES, 42.0),
+                com.raceiq.pro.engine.AnalyzedRoadSegment(1, TrackType.DESERT, 27.0),
+                com.raceiq.pro.engine.AnalyzedRoadSegment(2, TrackType.BUMPY, 31.0)
+            ),
+            crowdFavorite = Vehicle.STOCK_CAR,
+            crowdFavoriteSharePct = 78.6,
+            mathLeader = Vehicle.ATV,
+            actualWinnerOdds = 5.6,
+            lateMoverVehicle = Vehicle.ATV,
+            hadBaitTrap = true
+        )
+
+        val encoded = EngineStateCodec.encodeHistory(listOf(richEntry))
+        val decoded = EngineStateCodec.decodeHistory(encoded)
+        assertEquals(listOf(richEntry), decoded)
+
+        // পুরনো ৯-কলাম ফরম্যাটও নির্বিঘ্নে লোড হবে
+        val legacyLine = "55|1700000000000|DIRT|POTHOLES|ATV|MONSTER_TRUCK|SKIP|5.0|false"
+        val legacyDecoded = EngineStateCodec.decodeHistory(legacyLine)
+        assertEquals(1, legacyDecoded.size)
+        assertEquals(55L, legacyDecoded.first().id)
+        assertEquals(null, legacyDecoded.first().crowdFavorite)
+        assertEquals(false, legacyDecoded.first().hadBaitTrap)
+    }
 }

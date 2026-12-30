@@ -54,7 +54,9 @@ data class PredictionResult(
     val valueBetVehicle: Vehicle? = null,
     val valueBetEv: Double? = null,
     val reason: String,
-    val rankedCars: List<CarPrediction>
+    val rankedCars: List<CarPrediction>,
+    val psychologyReport: PsychologyReport? = null,
+    val activeTechniques: List<DiscoveredTechnique> = emptyList()
 )
 
 enum class RoadAnalysisMode(val label: String) {
@@ -97,6 +99,70 @@ data class UpcomingRoadPrediction(
     val confidencePct: Double
 )
 
+data class PoolDynamicsEntry(
+    val vehicle: Vehicle,
+    val initialOdds: Double? = null,
+    val currentOdds: Double? = null,
+    val initialPoolMillions: Double? = null,
+    val currentPoolMillions: Double? = null,
+    val oddsCompressionRatio: Double? = null,
+    val inflowSharePct: Double? = null
+)
+
+enum class PsychologySignalType(val label: String) {
+    ANCHORING_BAIT_TRAP("অ্যাঙ্করিং ট্র্যাপ"),
+    EXTREME_HERD_BUBBLE("অতি-ভিড় হার্ডিং"),
+    NEGLECTED_ALL_TERRAIN_SLEEPER("অবহেলিত স্লিপার"),
+    LATE_SMART_MONEY_INFLOW("স্মার্ট-মানি প্রবাহ"),
+    LATE_RETAIL_FOMO_SPIKE("শেষ মুহূর্তের FOMO"),
+    CHALK_STREAK_OVERCONFIDENCE("চক-স্ট্রিক অতিআত্মবিশ্বাস"),
+    UPSET_VARIANCE_REGIME("আপসেট অস্থিরতা")
+}
+
+data class PsychologySignal(
+    val type: PsychologySignalType,
+    val title: String,
+    val reasoning: String,
+    val targetVehicle: Vehicle? = null,
+    val biasSeverityPct: Double = 0.0,
+    val probabilityNudgePct: Double = 0.0
+)
+
+data class PsychologyReport(
+    val regimeLabel: String,
+    val crowdIrrationalityScore: Int,
+    val crowdFavorite: Vehicle? = null,
+    val crowdFavoriteSharePct: Double? = null,
+    val contrarianTarget: Vehicle? = null,
+    val lateSmartMoneyVehicle: Vehicle? = null,
+    val signals: List<PsychologySignal> = emptyList(),
+    val tacticalSummary: String
+)
+
+enum class TechniqueStatus(val label: String) {
+    ACTIVE("সক্রিয়"),
+    TESTING("পরীক্ষাধীন"),
+    OBSERVING("পর্যবেক্ষণ")
+}
+
+data class DiscoveredTechnique(
+    val id: String,
+    val title: String,
+    val categoryLabel: String,
+    val logicalRule: String,
+    val hypothesisReason: String,
+    val evidenceHits: Int,
+    val evidenceTrials: Int,
+    val winRatePct: Double,
+    val baselineRatePct: Double,
+    val empiricalLiftPct: Double,
+    val status: TechniqueStatus,
+    val probabilityNudgePct: Double,
+    val appliesToCurrentRace: Boolean = false,
+    val favoredVehicle: Vehicle? = null,
+    val penalizedVehicle: Vehicle? = null
+)
+
 data class EngineSnapshot(
     val transitionCounts: Map<TrackType, Map<TrackType, Int>> = emptyMap(),
     val speedWeight: Double = 0.85,
@@ -124,5 +190,11 @@ data class RoundHistoryEntry(
     val verdict: VerdictType,
     val confidenceMarginPct: Double,
     val wasCorrect: Boolean,
-    val observedSegments: List<AnalyzedRoadSegment> = emptyList()
+    val observedSegments: List<AnalyzedRoadSegment> = emptyList(),
+    val crowdFavorite: Vehicle? = null,
+    val crowdFavoriteSharePct: Double? = null,
+    val mathLeader: Vehicle? = null,
+    val actualWinnerOdds: Double? = null,
+    val lateMoverVehicle: Vehicle? = null,
+    val hadBaitTrap: Boolean = false
 )

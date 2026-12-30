@@ -1,6 +1,7 @@
 package com.raceiq.pro.service
 
 import com.raceiq.pro.engine.AnalyzedRoadSegment
+import com.raceiq.pro.engine.DiscoveredTechnique
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.RoadAnalysisMode
 import com.raceiq.pro.engine.TrackSlot
@@ -27,6 +28,7 @@ data class LiveOverlayState(
     val roadAnalysisMode: RoadAnalysisMode = RoadAnalysisMode.NONE,
     val ongoingSegments: List<AnalyzedRoadSegment> = emptyList(),
     val upcomingRoadPrediction: UpcomingRoadPrediction? = null,
+    val discoveredTechniques: List<DiscoveredTechnique> = emptyList(),
     val roundsTrained: Int = 0,
     val correctPredictions: Int = 0,
     val accuracyPct: Int? = null,
@@ -38,8 +40,8 @@ data class LiveOverlayState(
 )
 
 /**
- * OverlayCaptureService ও মূল RaceIQPro অ্যাপের মধ্যে রিয়েল-টাইম অটো-ফিল, চলমান রোড %
- * এবং আসন্ন রোড পূর্বাভাস স্টেট শেয়ার করে।
+ * OverlayCaptureService ও মূল RaceIQPro অ্যাপের মধ্যে রিয়েল-টাইম অটো-ফিল, চলমান রোড %,
+ * আসন্ন রোড পূর্বাভাস এবং সাইকোলজি/প্যাটার্ন টেকনিক স্টেট শেয়ার করে।
  */
 object LiveOverlayBus {
     private val _state = MutableStateFlow(LiveOverlayState())
