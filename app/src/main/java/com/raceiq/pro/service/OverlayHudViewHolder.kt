@@ -57,6 +57,10 @@ internal class OverlayHudViewHolder(
     private val chipSlot: TextView
     private val chipCarViews = mutableListOf<TextView>()
 
+    private val roadTitleText: TextView
+    private val roadDetailText: TextView
+    private val roadNextText: TextView
+
     private val verdictBanner: LinearLayout
     private val verdictTitle: TextView
     private val verdictReason: TextView
@@ -213,6 +217,39 @@ internal class OverlayHudViewHolder(
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
+        // লাইভ রোড % ও আসন্ন রোড পূর্বাভাস বক্স
+        val roadCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(COLOR_SURFACE, dp(9), strokeWidthPx = dp(1), strokeColor = 0xFF284266.toInt())
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+        }
+        roadTitleText = TextView(context).apply {
+            text = "রোড বিশ্লেষণ ও পূর্বাভাস:"
+            setTextColor(COLOR_CYAN)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        roadDetailText = TextView(context).apply {
+            text = "গেম স্ক্রিন স্ক্যানের অপেক্ষায়"
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        roadNextText = TextView(context).apply {
+            visibility = View.GONE
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        roadCard.addView(roadTitleText)
+        roadCard.addView(roadDetailText)
+        roadCard.addView(roadNextText)
+        bodyContent.addView(roadCard)
+        bodyContent.addView(spaceVertical(dp(5)))
+
         // ভার্ডিক্ট ব্যানার
         verdictBanner = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -352,6 +389,32 @@ internal class OverlayHudViewHolder(
         for (i in 0..2) {
             val car = state.cards.getOrNull(i)?.vehicle
             chipCarViews[i].text = "C${i + 1}: ${car?.let { shortVehicleName(it) } ?: "?"}"
+        }
+
+        val ongoing = state.ongoingSegments
+        val forecast = state.upcomingRoadPrediction
+        if (ongoing.isNotEmpty()) {
+            roadTitleText.text = "লাইভ চলমান রোড (১০০% মাপা):"
+            roadTitleText.setTextColor(COLOR_CYAN)
+            roadDetailText.text = ongoing.joinToString("  |  ") { seg ->
+                "${seg.trackType.label} ${String.format(Locale.US, "%.0f", seg.percentage)}%"
+            }
+            if (forecast != null) {
+                roadNextText.visibility = View.VISIBLE
+                roadNextText.text = "পরবর্তী অনুমান: ${forecast.summary}"
+            } else {
+                roadNextText.visibility = View.GONE
+            }
+        } else if (forecast != null) {
+            roadTitleText.text = "আসন্ন রোড ও % পূর্বাভাস (${forecast.confidencePct.toInt()}%):"
+            roadTitleText.setTextColor(COLOR_AMBER)
+            roadDetailText.text = forecast.summary
+            roadNextText.visibility = View.GONE
+        } else {
+            roadTitleText.text = "রোড বিশ্লেষণ অপেক্ষায়..."
+            roadTitleText.setTextColor(COLOR_TEXT_SECONDARY)
+            roadDetailText.text = "গেমে স্ক্রিন আনলেই ৬টি রোডের ধরন ও % দেখাবে"
+            roadNextText.visibility = View.GONE
         }
 
         val pred = state.prediction

@@ -289,6 +289,10 @@ private fun PredictScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         }
 
         item {
+            RoadAnalysisAndForecastCard(state = state)
+        }
+
+        item {
             SectionCard(title = "৩. মন্টে কার্লো সিমুলেশন") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -785,6 +789,186 @@ private fun hasPostNotificationPermission(context: Context): Boolean {
         context,
         Manifest.permission.POST_NOTIFICATIONS
     ) == PackageManager.PERMISSION_GRANTED
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RoadAnalysisAndForecastCard(state: RaceIQUiState) {
+    val ongoing = state.ongoingRoadSegments
+    val forecast = state.upcomingRoadPrediction
+    if (ongoing.isEmpty() && forecast == null) return
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = RaceIQColors.SurfaceCard),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (ongoing.isNotEmpty()) RaceIQColors.HighConfidence.copy(alpha = 0.55f) else RaceIQColors.SurfaceBorder
+        ),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (ongoing.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "চলমান রেসের রোড ও % বিশ্লেষণ",
+                        color = RaceIQColors.TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    )
+                    Surface(
+                        color = RaceIQColors.HighConfidence.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, RaceIQColors.HighConfidence.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "১০০% লাইভ",
+                            color = RaceIQColors.HighConfidence,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                // আনুপাতিক রঙিন ট্র্যাক প্রোগ্রেস বার (বাম থেকে ডান)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(7.dp)),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    ongoing.forEach { seg ->
+                        Box(
+                            modifier = Modifier
+                                .weight(seg.percentage.toFloat().coerceAtLeast(1f))
+                                .fillMaxHeight()
+                                .background(RaceIQColors.trackColor(seg.trackType))
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ongoing.forEach { seg ->
+                        val c = RaceIQColors.trackColor(seg.trackType)
+                        Surface(
+                            color = c.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, c.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "${seg.slotIndex + 1}. ${seg.trackType.label}: ${fmt1(seg.percentage)}%",
+                                color = RaceIQColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (forecast != null) {
+                if (ongoing.isNotEmpty()) {
+                    HorizontalDivider(color = RaceIQColors.SurfaceBorder)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (ongoing.isNotEmpty()) {
+                            "পরবর্তী রাউন্ডের রোড ও % পূর্বাভাস"
+                        } else {
+                            "আসন্ন ??? রোড ও % পূর্বাভাস"
+                        },
+                        color = RaceIQColors.PrimaryCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp
+                    )
+                    Text(
+                        text = "${forecast.confidencePct.roundToInt()}% কনফিডেন্স",
+                        color = RaceIQColors.UpsetAlert,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    forecast.slotPredictions.forEach { slotPred ->
+                        val slotTitle = when (slotPred.slot) {
+                            TrackSlot.LEFT -> "বাম (১ম)"
+                            TrackSlot.MIDDLE -> "মাঝ (২য়)"
+                            TrackSlot.RIGHT -> "ডান (৩য়)"
+                        }
+                        val trackColor = RaceIQColors.trackColor(slotPred.primaryTrack)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RaceIQColors.SurfaceElevated)
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(trackColor)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (slotPred.isKnown) {
+                                            "$slotTitle: ${slotPred.primaryTrack.label} (নিশ্চিত ✓)"
+                                        } else {
+                                            "$slotTitle: সম্ভাব্য ${slotPred.primaryTrack.label}"
+                                        },
+                                        color = RaceIQColors.TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp
+                                    )
+                                }
+                                Text(
+                                    text = "~${fmt1(slotPred.expectedPct)}% (${slotPred.pctRangeMin.roundToInt()}–${slotPred.pctRangeMax.roundToInt()}%)",
+                                    color = if (slotPred.isKnown) RaceIQColors.HighConfidence else RaceIQColors.PrimaryCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            if (!slotPred.isKnown && slotPred.candidates.isNotEmpty()) {
+                                val topList = slotPred.candidates.joinToString(" • ") { cand ->
+                                    "${cand.trackType.label} ${cand.probabilityPct.roundToInt()}%"
+                                }
+                                Text(
+                                    text = "বিকল্প সম্ভাবনা: $topList",
+                                    color = RaceIQColors.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1705,6 +1889,71 @@ private fun LearningScreen(state: RaceIQUiState, viewModel: RaceIQViewModel) {
         }
 
         item {
+            SectionCard(title = "রোড % ও স্লট-ভিত্তিক প্রবণতা") {
+                val hasRoadStats = snap.trackPctCounts.isNotEmpty() || snap.slotPctCounts.isNotEmpty()
+                if (!hasRoadStats) {
+                    Text(
+                        text = "চলমান রেসে লাইভ স্ক্যান করলে প্রতিটি রোডের আসল % এবং বাম/মাঝ/ডান স্লটের গড় দৈর্ঘ্য এখানে জমা হবে।",
+                        color = RaceIQColors.TextSecondary,
+                        fontSize = 13.sp
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (snap.slotPctCounts.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TrackSlot.entries.forEach { slot ->
+                                    val cnt = snap.slotPctCounts[slot] ?: 0
+                                    val avg = if (cnt > 0) (snap.slotPctSums[slot] ?: 0.0) / cnt else null
+                                    val shortSlot = when (slot) {
+                                        TrackSlot.LEFT -> "বাম"
+                                        TrackSlot.MIDDLE -> "মাঝ"
+                                        TrackSlot.RIGHT -> "ডান"
+                                    }
+                                    StatPill(
+                                        label = "$shortSlot গড়",
+                                        value = avg?.let { "${fmt1(it)}%" } ?: "--",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        TrackType.knownTypes.forEach { track ->
+                            val cnt = snap.trackPctCounts[track] ?: 0
+                            if (cnt > 0) {
+                                val avg = (snap.trackPctSums[track] ?: 0.0) / cnt
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(RaceIQColors.SurfaceElevated)
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${track.label} (${cnt}x)",
+                                        color = RaceIQColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "গড় ${fmt1(avg)}%",
+                                        color = RaceIQColors.trackColor(track),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             SectionCard(title = "সাম্প্রতিক রেস হিস্ট্রি (${state.history.size})") {
                 if (state.history.isEmpty()) {
                     Text(
@@ -1764,10 +2013,17 @@ private fun HistoryItemRow(entry: RoundHistoryEntry) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            val hiddenLabels = listOfNotNull(entry.hiddenTrack, entry.hiddenTrack2).joinToString(", ") { it.label }
-            val hiddenText = if (hiddenLabels.isNotEmpty()) " + ???:($hiddenLabels)" else ""
+            val trackSummary = if (entry.observedSegments.isNotEmpty()) {
+                entry.observedSegments.joinToString(" | ") { seg ->
+                    "${seg.trackType.label} ${fmt1(seg.percentage)}%"
+                }
+            } else {
+                val hiddenLabels = listOfNotNull(entry.hiddenTrack, entry.hiddenTrack2).joinToString(", ") { it.label }
+                val hiddenText = if (hiddenLabels.isNotEmpty()) " + ???:($hiddenLabels)" else ""
+                "${entry.primaryVisibleTrack.label}$hiddenText"
+            }
             Text(
-                text = "${entry.primaryVisibleTrack.label}$hiddenText",
+                text = trackSummary,
                 color = RaceIQColors.TextPrimary,
                 fontWeight = FontWeight.Medium,
                 fontSize = 13.sp

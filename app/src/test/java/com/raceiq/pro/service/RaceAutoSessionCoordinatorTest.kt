@@ -192,4 +192,81 @@ class RaceAutoSessionCoordinatorTest {
         assertEquals(winner, winSave.newHistoryEntry?.actualWinner)
         assertEquals(1, winSave.updatedSnapshot?.roundsTrained)
     }
+
+    @Test
+    fun ongoingRaceAnalysisUpdatesExactPredictionLearnsOnceAndRecordsSegments() {
+        val engine = RaceIQEngine(Random(13))
+        val coordinator = RaceAutoSessionCoordinator(engine)
+
+        // ১. প্রি-রেস: মাঝের স্লটে Desert জানা আছে, বাকি ২টি ???
+        val pre = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = TrackType.DESERT,
+                knownSlot = TrackSlot.MIDDLE,
+                cards = sampleDesertCards()
+            ),
+            nowMillis = 1_000L
+        )
+        assertNotNull(pre.overlayState.upcomingRoadPrediction)
+        assertTrue((pre.overlayState.prediction?.unknownTrackPct ?: 0.0) > 65.0)
+
+        // ২. চলমান রেস শুরু: ৩টি সেগমেন্টই মাপা গেছে (Potholes 46%, Desert 25%, Potholes 29%)
+        val ongoingRoad = com.raceiq.pro.ocr.LiveTrackAnalysisResult(
+            mode = com.raceiq.pro.engine.RoadAnalysisMode.ONGOING_RACE,
+            segments = listOf(
+                com.raceiq.pro.engine.AnalyzedRoadSegment(0, TrackType.POTHOLES, 46.0),
+                com.raceiq.pro.engine.AnalyzedRoadSegment(1, TrackType.DESERT, 25.0),
+                com.raceiq.pro.engine.AnalyzedRoadSegment(2, TrackType.POTHOLES, 29.0)
+            ),
+            confidence = 0.94
+        )
+        val live1 = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = null,
+                knownSlot = null,
+                cards = emptyList(),
+                roadAnalysis = ongoingRoad
+            ),
+            nowMillis = 5_000L
+        )
+        assertEquals(com.raceiq.pro.engine.RoadAnalysisMode.ONGOING_RACE, live1.overlayState.roadAnalysisMode)
+        assertEquals(3, live1.overlayState.ongoingSegments.size)
+        assertEquals(0.0, live1.overlayState.prediction?.unknownTrackPct ?: -1.0, 0.01)
+        assertNotNull(live1.updatedSnapshot)
+        assertEquals(1, engine.snapshot().slotPctCounts[com.raceiq.pro.engine.TrackSlot.MIDDLE])
+        val desertPotholesWeightAfterLive1 = engine.snapshot().transitionCounts[TrackType.DESERT]?.get(TrackType.POTHOLES)
+
+        // ৩. চলমান রেসের ২য় ফ্রেম: রোড দ্বিতীয়বার ডাবল-কাউন্ট হবে না
+        val live2 = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = null,
+                knownSlot = null,
+                cards = emptyList(),
+                roadAnalysis = ongoingRoad
+            ),
+            nowMillis = 6_500L
+        )
+        assertNull(live2.updatedSnapshot)
+        assertEquals(1, engine.snapshot().slotPctCounts[com.raceiq.pro.engine.TrackSlot.MIDDLE])
+
+        // ৪. ফলাফল ব্যানার: হিস্ট্রিতে observedSegments সেভ হবে ও ট্রানজিশন ডাবল-কাউন্ট হবে না
+        val win = coordinator.onScanResult(
+            parsed = ParsedScreenshotResult(
+                knownTrack = null,
+                knownSlot = null,
+                cards = emptyList(),
+                detectedWinner = Vehicle.ATV,
+                hasOutcomeBanner = true,
+                roadAnalysis = ongoingRoad
+            ),
+            nowMillis = 12_000L
+        )
+        assertNotNull(win.newHistoryEntry)
+        assertEquals(3, win.newHistoryEntry?.observedSegments?.size)
+        assertEquals(1, engine.snapshot().roundsTrained)
+        assertEquals(
+            desertPotholesWeightAfterLive1,
+            engine.snapshot().transitionCounts[TrackType.DESERT]?.get(TrackType.POTHOLES)
+        )
+    }
 }

@@ -6,15 +6,18 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.raceiq.pro.data.EnginePreferencesRepository
 import com.raceiq.pro.data.EngineStorage
+import com.raceiq.pro.engine.AnalyzedRoadSegment
 import com.raceiq.pro.engine.EngineSnapshot
 import com.raceiq.pro.engine.PredictionInputMode
 import com.raceiq.pro.engine.PredictionResult
 import com.raceiq.pro.engine.RaceEntry
 import com.raceiq.pro.engine.RaceIQEngine
+import com.raceiq.pro.engine.RoadAnalysisMode
 import com.raceiq.pro.engine.RoundHistoryEntry
 import com.raceiq.pro.engine.SpeedAggregationMode
 import com.raceiq.pro.engine.TrackSlot
 import com.raceiq.pro.engine.TrackType
+import com.raceiq.pro.engine.UpcomingRoadPrediction
 import com.raceiq.pro.engine.Vehicle
 import com.raceiq.pro.ocr.ParsedScreenshotResult
 import com.raceiq.pro.ocr.ParsedVehicleCard
@@ -29,6 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class VehicleSlotUi(
     val vehicle: Vehicle,
@@ -63,6 +67,8 @@ data class RaceIQUiState(
     val outcomeRecordedMessage: String? = null,
     val engineSnapshot: EngineSnapshot = EngineSnapshot(),
     val history: List<RoundHistoryEntry> = emptyList(),
+    val ongoingRoadSegments: List<AnalyzedRoadSegment> = emptyList(),
+    val upcomingRoadPrediction: UpcomingRoadPrediction? = null,
     val liveOverlay: LiveOverlayState = LiveOverlayState()
 ) {
     val knownTotalPct: Int get() = trackPercents.values.sum().coerceIn(0, 100)
@@ -85,10 +91,12 @@ class RaceIQViewModel(
         viewModelScope.launch {
             storage.dataFlow.collect { saved ->
                 engine.restore(saved.snapshot)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         engineSnapshot = engine.snapshot(),
-                        history = saved.history
+                        history = saved.history,
+                        upcomingRoadPrediction = current.liveOverlay.upcomingRoadPrediction
+                            ?: engine.predictUpcomingRoads(current.chametKnownTrack, current.chametKnownSlot)
                     )
                 }
             }
@@ -116,6 +124,7 @@ class RaceIQViewModel(
         _uiState.update {
             it.copy(
                 chametKnownTrack = track,
+                upcomingRoadPrediction = engine.predictUpcomingRoads(track, it.chametKnownSlot),
                 inputError = null,
                 outcomeRecordedMessage = null
             )
@@ -123,7 +132,12 @@ class RaceIQViewModel(
     }
 
     fun selectChametKnownSlot(slot: TrackSlot) {
-        _uiState.update { it.copy(chametKnownSlot = slot) }
+        _uiState.update {
+            it.copy(
+                chametKnownSlot = slot,
+                upcomingRoadPrediction = engine.predictUpcomingRoads(it.chametKnownTrack, slot)
+            )
+        }
     }
 
     fun selectChametHiddenTrack1(track: TrackType) {
@@ -261,13 +275,44 @@ class RaceIQViewModel(
     internal fun applyParsedScreenshot(parsed: ParsedScreenshotResult) {
         val current = _uiState.value
         val nextSlots = buildSlotsFromCards(parsed.cards, current.slots)
+        val ongoingSegs = parsed.roadAnalysis.segments
+        val nextKnownTrack = parsed.knownTrack ?: current.chametKnownTrack
+        val nextKnownSlot = parsed.knownSlot ?: current.chametKnownSlot
+
+        if (parsed.roadAnalysis.mode == RoadAnalysisMode.ONGOING_RACE && ongoingSegs.isNotEmpty()) {
+            engine.observeOngoingRoadLayout(nextKnownTrack, nextKnownSlot, ongoingSegs)
+            val snap = engine.snapshot()
+            val currentHist = current.history
+            viewModelScope.launch {
+                storage.save(snap, currentHist)
+            }
+        }
+
+        val totalsMap = parsed.roadAnalysis.totalsByTrack
+        val ongoingPercents = if (totalsMap.isNotEmpty()) {
+            totalsMap.mapValues { (_, pct) -> pct.roundToInt().coerceIn(1, 100) }
+        } else {
+            current.trackPercents
+        }
+        val nextMode = if (ongoingSegs.isNotEmpty()) {
+            PredictionInputMode.CUSTOM_SEGMENTS
+        } else {
+            PredictionInputMode.CHAMET_3_SLOT
+        }
+        val forecast = engine.predictUpcomingRoads(
+            knownTrack = if (ongoingSegs.isNotEmpty()) null else parsed.knownTrack ?: nextKnownTrack,
+            knownSlot = if (ongoingSegs.isNotEmpty()) null else nextKnownSlot
+        )
 
         _uiState.update {
             it.copy(
-                inputMode = PredictionInputMode.CHAMET_3_SLOT,
-                chametKnownTrack = parsed.knownTrack ?: it.chametKnownTrack,
-                chametKnownSlot = parsed.knownSlot ?: it.chametKnownSlot,
+                inputMode = nextMode,
+                chametKnownTrack = nextKnownTrack,
+                chametKnownSlot = nextKnownSlot,
                 slots = nextSlots,
+                trackPercents = ongoingPercents,
+                ongoingRoadSegments = ongoingSegs,
+                upcomingRoadPrediction = forecast,
                 isAnalyzingScreenshot = false,
                 screenshotStatusMessage = "স্ক্রিনশট রিড: ${parsed.summaryText()}",
                 screenshotWarnings = parsed.warnings,
@@ -276,7 +321,7 @@ class RaceIQViewModel(
             )
         }
 
-        if (parsed.isComplete) {
+        if (parsed.isComplete || (ongoingSegs.isNotEmpty() && parsed.cards.mapNotNull { c -> c.vehicle }.distinct().size == 3)) {
             runPrediction()
         }
     }
@@ -288,19 +333,37 @@ class RaceIQViewModel(
         }
 
         _uiState.update { current ->
+            val forecast = overlay.upcomingRoadPrediction
+                ?: current.upcomingRoadPrediction
+                ?: engine.predictUpcomingRoads(current.chametKnownTrack, current.chametKnownSlot)
+
             if (!shouldSyncRaceData) {
-                current.copy(liveOverlay = overlay)
+                current.copy(
+                    liveOverlay = overlay,
+                    ongoingRoadSegments = overlay.ongoingSegments,
+                    upcomingRoadPrediction = forecast
+                )
             } else {
                 val nextSlots = if (overlay.cards.isNotEmpty()) {
                     buildSlotsFromCards(overlay.cards, current.slots)
                 } else {
                     current.slots
                 }
+                val ongoing = overlay.ongoingSegments
+                val nextTrackPercents = if (ongoing.isNotEmpty()) {
+                    ongoing.groupBy { it.trackType }
+                        .mapValues { (_, list) -> list.sumOf { s -> s.percentage }.roundToInt().coerceIn(1, 100) }
+                } else {
+                    current.trackPercents
+                }
                 current.copy(
-                    inputMode = PredictionInputMode.CHAMET_3_SLOT,
+                    inputMode = if (ongoing.isNotEmpty()) PredictionInputMode.CUSTOM_SEGMENTS else PredictionInputMode.CHAMET_3_SLOT,
                     chametKnownTrack = overlay.knownTrack ?: current.chametKnownTrack,
                     chametKnownSlot = overlay.knownSlot ?: current.chametKnownSlot,
                     slots = nextSlots,
+                    trackPercents = nextTrackPercents,
+                    ongoingRoadSegments = ongoing,
+                    upcomingRoadPrediction = forecast,
                     prediction = overlay.prediction ?: current.prediction,
                     selectedActualWinner = overlay.detectedWinner
                         ?: overlay.prediction?.primaryPick
@@ -391,7 +454,8 @@ class RaceIQViewModel(
                     PredictionInputMode.CHAMET_3_SLOT -> engine.predictChamet3Slot(
                         entries = parsedEntries,
                         knownTrack = knownTrack,
-                        simulations = sims
+                        simulations = sims,
+                        knownSlot = snapshotState.chametKnownSlot
                     )
                     PredictionInputMode.CUSTOM_SEGMENTS -> engine.predict(
                         entries = parsedEntries,

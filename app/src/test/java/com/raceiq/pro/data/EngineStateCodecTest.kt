@@ -71,4 +71,63 @@ class EngineStateCodecTest {
         assertEquals(EngineSnapshot(), EngineStateCodec.decodeSnapshot("corrupt|data|here"))
         assertTrue(EngineStateCodec.decodeHistory("bad\nline|only").isEmpty())
     }
+
+    @Test
+    fun v2SnapshotAndObservedHistorySegmentsPreserveRoadPercentAnalytics() {
+        val snap = EngineSnapshot(
+            transitionCounts = mapOf(TrackType.DESERT to mapOf(TrackType.POTHOLES to 75)),
+            speedWeight = 0.87,
+            oddsWeight = 0.13,
+            speedMode = SpeedAggregationMode.HARMONIC_DISTANCE,
+            roundsTrained = 8,
+            correctPredictions = 6,
+            slotTrackCounts = mapOf(
+                com.raceiq.pro.engine.TrackSlot.LEFT to mapOf(TrackType.EXPRESSWAY to 39),
+                com.raceiq.pro.engine.TrackSlot.MIDDLE to mapOf(TrackType.DIRT to 14),
+                com.raceiq.pro.engine.TrackSlot.RIGHT to mapOf(TrackType.DESERT to 47)
+            ),
+            slotPctSums = mapOf(
+                com.raceiq.pro.engine.TrackSlot.LEFT to 39.0,
+                com.raceiq.pro.engine.TrackSlot.MIDDLE to 14.0,
+                com.raceiq.pro.engine.TrackSlot.RIGHT to 47.0
+            ),
+            slotPctCounts = mapOf(
+                com.raceiq.pro.engine.TrackSlot.LEFT to 1,
+                com.raceiq.pro.engine.TrackSlot.MIDDLE to 1,
+                com.raceiq.pro.engine.TrackSlot.RIGHT to 1
+            ),
+            trackPctSums = mapOf(TrackType.EXPRESSWAY to 39.0, TrackType.DIRT to 14.0),
+            trackPctCounts = mapOf(TrackType.EXPRESSWAY to 1, TrackType.DIRT to 1),
+            nextRaceTransitions = mapOf(TrackType.DESERT to mapOf(TrackType.POTHOLES to 46)),
+            lastObservedDominantTrack = TrackType.DESERT
+        )
+
+        val decodedSnap = EngineStateCodec.decodeSnapshot(EngineStateCodec.encodeSnapshot(snap))
+        assertEquals(snap, decodedSnap)
+
+        val legacyV1 = "v1|0.82|0.18|HARMONIC_DISTANCE|5|4|DESERT=DIRT:40"
+        val decodedV1 = EngineStateCodec.decodeSnapshot(legacyV1)
+        assertEquals(5, decodedV1.roundsTrained)
+        assertEquals(40, decodedV1.transitionCounts[TrackType.DESERT]?.get(TrackType.DIRT))
+
+        val entry = RoundHistoryEntry(
+            id = 99L,
+            timestampMillis = 1700000999000L,
+            primaryVisibleTrack = TrackType.DIRT,
+            hiddenTrack = TrackType.EXPRESSWAY,
+            hiddenTrack2 = TrackType.DESERT,
+            predictedWinner = Vehicle.SUPERCAR,
+            actualWinner = Vehicle.SUV,
+            verdict = VerdictType.HIGH_CONFIDENCE,
+            confidenceMarginPct = 31.2,
+            wasCorrect = false,
+            observedSegments = listOf(
+                com.raceiq.pro.engine.AnalyzedRoadSegment(0, TrackType.EXPRESSWAY, 39.0),
+                com.raceiq.pro.engine.AnalyzedRoadSegment(1, TrackType.DIRT, 14.0),
+                com.raceiq.pro.engine.AnalyzedRoadSegment(2, TrackType.DESERT, 47.0)
+            )
+        )
+        val decodedHistory = EngineStateCodec.decodeHistory(EngineStateCodec.encodeHistory(listOf(entry)))
+        assertEquals(listOf(entry), decodedHistory)
+    }
 }

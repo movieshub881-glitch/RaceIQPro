@@ -32,14 +32,22 @@ data class ParsedScreenshotResult(
     val hasOutcomeBanner: Boolean = false,
     val outcomeAnchorTopY: Int? = null,
     val rawText: String = "",
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val roadAnalysis: LiveTrackAnalysisResult = LiveTrackAnalysisResult()
 ) {
     val isComplete: Boolean
         get() = knownTrack != null && cards.size == 3 && cards.all { it.vehicle != null } &&
             cards.mapNotNull { it.vehicle }.distinct().size == 3
 
     fun summaryText(): String {
-        val trackPart = knownTrack?.let { t ->
+        val ongoingPart = if (roadAnalysis.segments.isNotEmpty()) {
+            roadAnalysis.segments.joinToString(" + ") { seg ->
+                "${seg.trackType.label} ${seg.percentage.toInt()}%"
+            }
+        } else {
+            null
+        }
+        val trackPart = ongoingPart ?: knownTrack?.let { t ->
             val slotTxt = knownSlot?.let { " (${it.label})" }.orEmpty()
             "${t.label}$slotTxt"
         } ?: "ট্র্যাক পাওয়া যায়নি"

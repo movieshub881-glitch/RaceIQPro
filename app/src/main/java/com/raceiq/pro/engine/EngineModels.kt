@@ -57,13 +57,60 @@ data class PredictionResult(
     val rankedCars: List<CarPrediction>
 )
 
+enum class RoadAnalysisMode(val label: String) {
+    NONE("অপেক্ষায়"),
+    PRE_RACE_PREVIEW("প্রি-রেস প্রিভিউ"),
+    ONGOING_RACE("লাইভ চলমান রেস")
+}
+
+data class AnalyzedRoadSegment(
+    val slotIndex: Int,
+    val trackType: TrackType,
+    val percentage: Double,
+    val startFraction: Double = 0.0,
+    val endFraction: Double = 1.0
+)
+
+data class RoadTypeCandidate(
+    val trackType: TrackType,
+    val probabilityPct: Double,
+    val expectedPctIfSelected: Double
+)
+
+data class SlotRoadPrediction(
+    val slot: TrackSlot,
+    val isKnown: Boolean,
+    val primaryTrack: TrackType,
+    val expectedPct: Double,
+    val pctRangeMin: Double,
+    val pctRangeMax: Double,
+    val candidates: List<RoadTypeCandidate>
+)
+
+data class UpcomingRoadPrediction(
+    val basedOnRounds: Int,
+    val knownTrack: TrackType?,
+    val knownSlot: TrackSlot?,
+    val slotPredictions: List<SlotRoadPrediction>,
+    val dominantPredictedMix: Map<TrackType, Double>,
+    val summary: String,
+    val confidencePct: Double
+)
+
 data class EngineSnapshot(
     val transitionCounts: Map<TrackType, Map<TrackType, Int>> = emptyMap(),
     val speedWeight: Double = 0.85,
     val oddsWeight: Double = 0.15,
     val speedMode: SpeedAggregationMode = SpeedAggregationMode.HARMONIC_DISTANCE,
     val roundsTrained: Int = 0,
-    val correctPredictions: Int = 0
+    val correctPredictions: Int = 0,
+    val slotTrackCounts: Map<TrackSlot, Map<TrackType, Int>> = emptyMap(),
+    val slotPctSums: Map<TrackSlot, Double> = emptyMap(),
+    val slotPctCounts: Map<TrackSlot, Int> = emptyMap(),
+    val trackPctSums: Map<TrackType, Double> = emptyMap(),
+    val trackPctCounts: Map<TrackType, Int> = emptyMap(),
+    val nextRaceTransitions: Map<TrackType, Map<TrackType, Int>> = emptyMap(),
+    val lastObservedDominantTrack: TrackType? = null
 )
 
 data class RoundHistoryEntry(
@@ -76,5 +123,6 @@ data class RoundHistoryEntry(
     val actualWinner: Vehicle,
     val verdict: VerdictType,
     val confidenceMarginPct: Double,
-    val wasCorrect: Boolean
+    val wasCorrect: Boolean,
+    val observedSegments: List<AnalyzedRoadSegment> = emptyList()
 )

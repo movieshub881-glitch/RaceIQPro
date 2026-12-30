@@ -301,4 +301,40 @@ class RaceIQEngineTest {
         assertEquals(1, snap.roundsTrained)
         assertEquals(80, snap.transitionCounts[TrackType.DESERT]?.get(TrackType.POTHOLES))
     }
+
+    @Test
+    fun observeOngoingRoadLayoutTrainsSlotPercentagesAndPredictsUpcomingRoads() {
+        val engine = RaceIQEngine(Random(17))
+        engine.observeOngoingRoadLayout(
+            knownTrack = TrackType.DIRT,
+            knownSlot = TrackSlot.MIDDLE,
+            observedSegments = listOf(
+                AnalyzedRoadSegment(0, TrackType.EXPRESSWAY, 39.0),
+                AnalyzedRoadSegment(1, TrackType.DIRT, 14.0),
+                AnalyzedRoadSegment(2, TrackType.DESERT, 47.0)
+            )
+        )
+        engine.observeOngoingRoadLayout(
+            knownTrack = TrackType.DIRT,
+            knownSlot = TrackSlot.MIDDLE,
+            observedSegments = listOf(
+                AnalyzedRoadSegment(0, TrackType.POTHOLES, 35.0),
+                AnalyzedRoadSegment(1, TrackType.DIRT, 20.0),
+                AnalyzedRoadSegment(2, TrackType.BUMPY, 45.0)
+            )
+        )
+
+        val snap = engine.snapshot()
+        assertEquals(2, snap.slotPctCounts[TrackSlot.MIDDLE])
+        assertEquals(TrackType.BUMPY, snap.lastObservedDominantTrack)
+        assertTrue((snap.transitionCounts[TrackType.DIRT]?.get(TrackType.DESERT) ?: 0) > 0)
+
+        val forecast = engine.predictUpcomingRoads(knownTrack = TrackType.DIRT, knownSlot = TrackSlot.MIDDLE)
+        assertEquals(3, forecast.slotPredictions.size)
+        assertTrue(forecast.slotPredictions[1].isKnown)
+        assertEquals(TrackType.DIRT, forecast.slotPredictions[1].primaryTrack)
+        assertEquals(100.0, forecast.slotPredictions.sumOf { it.expectedPct }, 0.2)
+        // ডান স্লট সবচেয়ে লম্বা গড় (৪৫–৪৭%) হওয়া উচিত
+        assertTrue(forecast.slotPredictions[2].expectedPct > forecast.slotPredictions[1].expectedPct)
+    }
 }

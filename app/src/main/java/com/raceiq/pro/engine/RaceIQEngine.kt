@@ -15,6 +15,13 @@ class RaceIQEngine(
 
     // সেলফ-লার্নিং ট্রানজিশন কাউন্টার: (দৃশ্যমান ট্র্যাক) -> (লুকানো ট্র্যাক -> ফ্রিকোয়েন্সি)
     private val transitionCounts: MutableMap<TrackType, MutableMap<TrackType, Int>> = mutableMapOf()
+    private val slotTrackCounts: MutableMap<TrackSlot, MutableMap<TrackType, Int>> = mutableMapOf()
+    private val slotPctSums: MutableMap<TrackSlot, Double> = mutableMapOf()
+    private val slotPctCounts: MutableMap<TrackSlot, Int> = mutableMapOf()
+    private val trackPctSums: MutableMap<TrackType, Double> = mutableMapOf()
+    private val trackPctCounts: MutableMap<TrackType, Int> = mutableMapOf()
+    private val nextRaceTransitions: MutableMap<TrackType, MutableMap<TrackType, Int>> = mutableMapOf()
+    private var lastObservedDominantTrack: TrackType? = initialSnapshot.lastObservedDominantTrack
     private var speedWeight: Double = initialSnapshot.speedWeight.coerceIn(MIN_SPEED_WEIGHT, MAX_SPEED_WEIGHT)
     private var oddsWeight: Double = 1.0 - speedWeight
     private var speedMode: SpeedAggregationMode = initialSnapshot.speedMode
@@ -40,7 +47,14 @@ class RaceIQEngine(
             oddsWeight = oddsWeight,
             speedMode = speedMode,
             roundsTrained = roundsTrained,
-            correctPredictions = correctPredictions
+            correctPredictions = correctPredictions,
+            slotTrackCounts = slotTrackCounts.mapValues { (_, counts) -> counts.toMap() },
+            slotPctSums = slotPctSums.toMap(),
+            slotPctCounts = slotPctCounts.toMap(),
+            trackPctSums = trackPctSums.toMap(),
+            trackPctCounts = trackPctCounts.toMap(),
+            nextRaceTransitions = nextRaceTransitions.mapValues { (_, counts) -> counts.toMap() },
+            lastObservedDominantTrack = lastObservedDominantTrack
         )
     }
 
@@ -58,6 +72,37 @@ class RaceIQEngine(
                     }
                 }
             }
+            slotTrackCounts.clear()
+            snapshot.slotTrackCounts.forEach { (slot, map) ->
+                val cleaned = map.filterKeys { it != TrackType.UNKNOWN }.filterValues { it > 0 }.toMutableMap()
+                if (cleaned.isNotEmpty()) slotTrackCounts[slot] = cleaned
+            }
+            slotPctSums.clear()
+            slotPctCounts.clear()
+            snapshot.slotPctSums.forEach { (slot, sum) ->
+                val cnt = snapshot.slotPctCounts[slot] ?: 0
+                if (sum >= 0.0 && cnt > 0) {
+                    slotPctSums[slot] = sum
+                    slotPctCounts[slot] = cnt
+                }
+            }
+            trackPctSums.clear()
+            trackPctCounts.clear()
+            snapshot.trackPctSums.forEach { (track, sum) ->
+                val cnt = snapshot.trackPctCounts[track] ?: 0
+                if (track != TrackType.UNKNOWN && sum >= 0.0 && cnt > 0) {
+                    trackPctSums[track] = sum
+                    trackPctCounts[track] = cnt
+                }
+            }
+            nextRaceTransitions.clear()
+            snapshot.nextRaceTransitions.forEach { (prevTrack, map) ->
+                if (prevTrack != TrackType.UNKNOWN) {
+                    val cleaned = map.filterKeys { it != TrackType.UNKNOWN }.filterValues { it > 0 }.toMutableMap()
+                    if (cleaned.isNotEmpty()) nextRaceTransitions[prevTrack] = cleaned
+                }
+            }
+            lastObservedDominantTrack = snapshot.lastObservedDominantTrack?.takeIf { it != TrackType.UNKNOWN }
             speedWeight = snapshot.speedWeight.coerceIn(MIN_SPEED_WEIGHT, MAX_SPEED_WEIGHT)
             oddsWeight = 1.0 - speedWeight
             speedMode = snapshot.speedMode
@@ -69,6 +114,13 @@ class RaceIQEngine(
     fun reset() {
         synchronized(lock) {
             transitionCounts.clear()
+            slotTrackCounts.clear()
+            slotPctSums.clear()
+            slotPctCounts.clear()
+            trackPctSums.clear()
+            trackPctCounts.clear()
+            nextRaceTransitions.clear()
+            lastObservedDominantTrack = null
             speedWeight = DEFAULT_SPEED_WEIGHT
             oddsWeight = 1.0 - DEFAULT_SPEED_WEIGHT
             roundsTrained = 0
@@ -147,15 +199,286 @@ class RaceIQEngine(
     }
 
     /**
+     * চলমান রেসে ট্রানজিশন ডাবল-কাউন্ট না করে শুধুমাত্র বিজয়ী ও অ্যাকিউরেসি আপডেট করে।
+     */
+    fun trainOutcomeOnly(
+        predictedWinner: Vehicle?,
+        actualWinner: Vehicle
+    ) {
+        synchronized(lock) {
+            roundsTrained += 1
+            if (predictedWinner != null) {
+                if (predictedWinner == actualWinner) {
+                    correctPredictions += 1
+                    speedWeight = (speedWeight + CORRECT_SPEED_STEP).coerceIn(MIN_SPEED_WEIGHT, MAX_SPEED_WEIGHT)
+                } else {
+                    speedWeight = (speedWeight - WRONG_SPEED_STEP).coerceIn(MIN_SPEED_WEIGHT, MAX_SPEED_WEIGHT)
+                }
+                oddsWeight = 1.0 - speedWeight
+            }
+        }
+    }
+
+    /**
+     * চলমান রেসে বাস্তব ৩-সেগমেন্ট রোড টাইপ ও প্রকৃত % থেকে স্লট প্রোফাইল ও পরবর্তী রেসের পূর্বাভাস শেখে।
+     */
+    fun observeOngoingRoadLayout(
+        knownTrack: TrackType?,
+        knownSlot: TrackSlot?,
+        observedSegments: List<AnalyzedRoadSegment>
+    ) {
+        val valid = observedSegments.filter { it.trackType != TrackType.UNKNOWN && it.percentage > 0.0 }
+        if (valid.isEmpty()) return
+        val totalPct = valid.sumOf { it.percentage }.takeIf { it > 0.0 } ?: return
+        val normalized = valid.map { it.copy(percentage = (it.percentage / totalPct) * 100.0) }
+
+        val slotMapped: List<Pair<TrackSlot, AnalyzedRoadSegment>> = when {
+            normalized.size >= 3 -> listOf(
+                TrackSlot.LEFT to normalized[0],
+                TrackSlot.MIDDLE to normalized[1],
+                TrackSlot.RIGHT to normalized[2]
+            )
+            normalized.size == 2 -> {
+                val first = normalized[0]
+                val second = normalized[1]
+                if (first.percentage >= 50.0) {
+                    val half = first.percentage / 2.0
+                    listOf(
+                        TrackSlot.LEFT to first.copy(percentage = half),
+                        TrackSlot.MIDDLE to first.copy(percentage = half),
+                        TrackSlot.RIGHT to second
+                    )
+                } else {
+                    val half = second.percentage / 2.0
+                    listOf(
+                        TrackSlot.LEFT to first,
+                        TrackSlot.MIDDLE to second.copy(percentage = half),
+                        TrackSlot.RIGHT to second.copy(percentage = half)
+                    )
+                }
+            }
+            else -> {
+                val single = normalized.first()
+                val third = single.percentage / 3.0
+                TrackSlot.entries.map { it to single.copy(percentage = third) }
+            }
+        }
+
+        synchronized(lock) {
+            slotMapped.forEach { (slot, seg) ->
+                val weight = seg.percentage.toInt().coerceIn(1, 100)
+                val sBucket = slotTrackCounts.getOrPut(slot) { mutableMapOf() }
+                sBucket[seg.trackType] = (sBucket[seg.trackType] ?: 0) + weight
+                trimBucketIfNeeded(sBucket)
+
+                slotPctSums[slot] = (slotPctSums[slot] ?: 0.0) + seg.percentage
+                slotPctCounts[slot] = (slotPctCounts[slot] ?: 0) + 1
+            }
+
+            normalized.forEach { seg ->
+                trackPctSums[seg.trackType] = (trackPctSums[seg.trackType] ?: 0.0) + seg.percentage
+                trackPctCounts[seg.trackType] = (trackPctCounts[seg.trackType] ?: 0) + 1
+            }
+
+            val anchorTrack = knownTrack?.takeIf { it != TrackType.UNKNOWN }
+            if (anchorTrack != null) {
+                val hiddenPairs = slotMapped.filterNot { (slot, seg) ->
+                    knownSlot != null && slot == knownSlot && seg.trackType == anchorTrack
+                }
+                val sourcePairs = if (hiddenPairs.isEmpty()) slotMapped else hiddenPairs
+                val tBucket = transitionCounts.getOrPut(anchorTrack) { mutableMapOf() }
+                sourcePairs.forEach { (_, seg) ->
+                    val delta = seg.percentage.toInt().coerceIn(1, 100)
+                    tBucket[seg.trackType] = (tBucket[seg.trackType] ?: 0) + delta
+                }
+                trimBucketIfNeeded(tBucket)
+            }
+
+            val prevDominant = lastObservedDominantTrack
+            if (prevDominant != null && prevDominant != TrackType.UNKNOWN) {
+                val nBucket = nextRaceTransitions.getOrPut(prevDominant) { mutableMapOf() }
+                normalized.forEach { seg ->
+                    val delta = seg.percentage.toInt().coerceIn(1, 100)
+                    nBucket[seg.trackType] = (nBucket[seg.trackType] ?: 0) + delta
+                }
+                trimBucketIfNeeded(nBucket)
+            }
+
+            lastObservedDominantTrack = normalized
+                .groupBy { it.trackType }
+                .mapValues { (_, list) -> list.sumOf { it.percentage } }
+                .maxByOrNull { it.value }
+                ?.key
+        }
+    }
+
+    /**
+     * দৃশ্যমান রোড (থাকলে) ও সংগৃহীত ঐতিহাসিক ডেটা ব্যবহার করে আসন্ন ??? স্লট এবং পরবর্তী রেসের
+     * রোড টাইপ ও প্রতিটি সেগমেন্টের সম্ভাব্য % পূর্বাভাস দেয়।
+     */
+    fun predictUpcomingRoads(
+        knownTrack: TrackType? = null,
+        knownSlot: TrackSlot? = null
+    ): UpcomingRoadPrediction {
+        val state = snapshot()
+        val allTypes = TrackType.knownTypes
+        val anchorKnown = knownTrack?.takeIf { it != TrackType.UNKNOWN }
+        val prevDom = state.lastObservedDominantTrack?.takeIf { it != TrackType.UNKNOWN }
+
+        val condMap = anchorKnown?.let { state.transitionCounts[it] }.orEmpty()
+        val condTotal = condMap.values.sum().toDouble()
+        val nextMap = prevDom?.let { state.nextRaceTransitions[it] }.orEmpty()
+        val nextTotal = nextMap.values.sum().toDouble()
+
+        val rawSlots = TrackSlot.entries.map { slot ->
+            if (anchorKnown != null && knownSlot != null && slot == knownSlot) {
+                val exp = estimateExpectedSlotTrackPct(anchorKnown, slot, state)
+                val spread = if ((state.slotPctCounts[slot] ?: 0) >= 4) 8.0 else 12.0
+                SlotRoadPrediction(
+                    slot = slot,
+                    isKnown = true,
+                    primaryTrack = anchorKnown,
+                    expectedPct = exp,
+                    pctRangeMin = (exp - spread).coerceAtLeast(10.0),
+                    pctRangeMax = (exp + spread).coerceAtMost(75.0),
+                    candidates = listOf(
+                        RoadTypeCandidate(
+                            trackType = anchorKnown,
+                            probabilityPct = 100.0,
+                            expectedPctIfSelected = exp
+                        )
+                    )
+                )
+            } else {
+                val slotMap = state.slotTrackCounts[slot].orEmpty()
+                val slotTotal = slotMap.values.sum().toDouble()
+                val scored = allTypes.map { t ->
+                    val priorW = 1.0
+                    val condW = if (condTotal > 0.0) ((condMap[t] ?: 0) / condTotal) * 6.0 else 0.0
+                    val slotW = if (slotTotal > 0.0) ((slotMap[t] ?: 0) / slotTotal) * 4.0 else 0.0
+                    val nextW = if (nextTotal > 0.0) ((nextMap[t] ?: 0) / nextTotal) * 3.0 else 0.0
+                    t to (priorW + condW + slotW + nextW)
+                }
+                val scoreSum = scored.sumOf { it.second }.takeIf { it > 0.0 } ?: 1.0
+                val candidates = scored.map { (t, w) ->
+                    RoadTypeCandidate(
+                        trackType = t,
+                        probabilityPct = (w / scoreSum) * 100.0,
+                        expectedPctIfSelected = estimateExpectedSlotTrackTrackPctRounded(t, slot, state)
+                    )
+                }.sortedByDescending { it.probabilityPct }.take(3)
+
+                val topTrack = candidates.first().trackType
+                val exp = estimateExpectedSlotTrackPct(topTrack, slot, state)
+                val spread = if ((state.slotPctCounts[slot] ?: 0) >= 4) 9.0 else 14.0
+                SlotRoadPrediction(
+                    slot = slot,
+                    isKnown = false,
+                    primaryTrack = topTrack,
+                    expectedPct = exp,
+                    pctRangeMin = (exp - spread).coerceAtLeast(10.0),
+                    pctRangeMax = (exp + spread).coerceAtMost(75.0),
+                    candidates = candidates
+                )
+            }
+        }
+
+        // ৩টি স্লটের প্রত্যাশিত % নরমালাইজ করে ঠিক ১০০.০% করা
+        val sumExp = rawSlots.sumOf { it.expectedPct }.takeIf { it > 0.0 } ?: 100.0
+        val normalizedSlots = rawSlots.map { s ->
+            val normExp = (s.expectedPct / sumExp) * 100.0
+            val halfSpan = (s.pctRangeMax - s.pctRangeMin) / 2.0
+            s.copy(
+                expectedPct = normExp,
+                pctRangeMin = (normExp - halfSpan).coerceIn(8.0, 80.0),
+                pctRangeMax = (normExp + halfSpan).coerceIn(12.0, 85.0)
+            )
+        }
+
+        val mix = linkedMapOf<TrackType, Double>()
+        normalizedSlots.forEach { s ->
+            mix[s.primaryTrack] = (mix[s.primaryTrack] ?: 0.0) + s.expectedPct
+        }
+
+        val learnedRounds = maxOf(state.roundsTrained, state.slotPctCounts.values.maxOrNull() ?: 0)
+        val confidence = (42.0 + learnedRounds * 3.0 + if (anchorKnown != null) 16.0 else 0.0)
+            .coerceIn(40.0, 94.0)
+
+        val summary = normalizedSlots.joinToString(" • ") { s ->
+            val slotTag = when (s.slot) {
+                TrackSlot.LEFT -> "বাম"
+                TrackSlot.MIDDLE -> "মাঝ"
+                TrackSlot.RIGHT -> "ডান"
+            }
+            val pctInt = s.expectedPct.toInt()
+            if (s.isKnown) {
+                "$slotTag: ${s.primaryTrack.label} ${pctInt}%✓"
+            } else {
+                "$slotTag: ~${s.primaryTrack.label} ${pctInt}%"
+            }
+        }
+
+        return UpcomingRoadPrediction(
+            basedOnRounds = learnedRounds,
+            knownTrack = anchorKnown,
+            knownSlot = knownSlot,
+            slotPredictions = normalizedSlots,
+            dominantPredictedMix = mix,
+            summary = summary,
+            confidencePct = confidence
+        )
+    }
+
+    private fun estimateExpectedSlotTrackTrackPctRounded(
+        track: TrackType,
+        slot: TrackSlot,
+        state: EngineSnapshot
+    ): Double = estimateExpectedSlotTrackPct(track, slot, state)
+
+    private fun estimateExpectedSlotTrackPct(
+        track: TrackType,
+        slot: TrackSlot,
+        state: EngineSnapshot
+    ): Double {
+        val defaultSlotPct = when (slot) {
+            TrackSlot.LEFT -> 33.0
+            TrackSlot.MIDDLE -> 26.0
+            TrackSlot.RIGHT -> 41.0
+        }
+        val slotCnt = state.slotPctCounts[slot] ?: 0
+        val slotAvg = if (slotCnt > 0) (state.slotPctSums[slot] ?: 0.0) / slotCnt else defaultSlotPct
+
+        val trackCnt = state.trackPctCounts[track] ?: 0
+        val trackAvg = if (trackCnt > 0) (state.trackPctSums[track] ?: 0.0) / trackCnt else defaultSlotPct
+
+        return when {
+            slotCnt > 0 && trackCnt > 0 -> (0.55 * slotAvg + 0.45 * trackAvg).coerceIn(10.0, 75.0)
+            slotCnt > 0 -> (0.65 * slotAvg + 0.35 * defaultSlotPct).coerceIn(10.0, 75.0)
+            trackCnt > 0 -> (0.60 * trackAvg + 0.40 * defaultSlotPct).coerceIn(10.0, 75.0)
+            else -> defaultSlotPct
+        }
+    }
+
+    private fun trimBucketIfNeeded(bucket: MutableMap<TrackType, Int>) {
+        val totalBucketWeight = bucket.values.sum()
+        if (totalBucketWeight > MAX_BUCKET_WEIGHT) {
+            bucket.keys.toList().forEach { key ->
+                bucket[key] = ((bucket[key] ?: 0) / 2).coerceAtLeast(1)
+            }
+        }
+    }
+
+    /**
      * Chamet Race-এর বাস্তব ৩-স্লট ট্র্যাক মডেল অনুযায়ী প্রেডিকশন:
-     * ১টি দৃশ্যমান স্লট (ভিডিও বিশ্লেষণ অনুযায়ী ১০%–৩০% দৈর্ঘ্য) + ২টি স্বাধীন ??? স্লট (৭০%–৯০% দৈর্ঘ্য)
+     * ১টি দৃশ্যমান স্লট + ২টি স্বাধীন ??? স্লট (লাইভ রোড % শেখা থাকলে স্লট গড় % সমন্বয় করে)
      */
     fun predictChamet3Slot(
         entries: List<RaceEntry>,
         knownTrack: TrackType,
         simulations: Int = 3000,
         minKnownFraction: Double = CHAMET_MIN_KNOWN_FRACTION,
-        maxKnownFraction: Double = CHAMET_MAX_KNOWN_FRACTION
+        maxKnownFraction: Double = CHAMET_MAX_KNOWN_FRACTION,
+        knownSlot: TrackSlot? = null
     ): PredictionResult {
         validateEntriesAndSimulations(entries, simulations)
         require(minKnownFraction > 0.0 && maxKnownFraction <= 0.90 && minKnownFraction <= maxKnownFraction) {
@@ -163,6 +486,18 @@ class RaceIQEngine(
         }
 
         val state = snapshot()
+        val effectiveMinKnown: Double
+        val effectiveMaxKnown: Double
+        if (knownSlot != null && (state.slotPctCounts[knownSlot] ?: 0) >= 2 && knownTrack != TrackType.UNKNOWN) {
+            val learnedFrac = (estimateExpectedSlotTrackPct(knownTrack, knownSlot, state) / 100.0)
+                .coerceIn(0.10, 0.70)
+            effectiveMinKnown = (learnedFrac - 0.10).coerceIn(0.08, 0.60)
+            effectiveMaxKnown = (learnedFrac + 0.10).coerceIn(effectiveMinKnown + 0.04, 0.78)
+        } else {
+            effectiveMinKnown = minKnownFraction
+            effectiveMaxKnown = maxKnownFraction
+        }
+
         val allKnownTypes = TrackType.knownTypes
         val winCounts = entries.associate { it.vehicle to 0 }.toMutableMap()
         val speedSums = entries.associate { it.vehicle to 0.0 }.toMutableMap()
@@ -172,7 +507,7 @@ class RaceIQEngine(
             val wKnown = if (knownTrack == TrackType.UNKNOWN) {
                 0.0
             } else {
-                minKnownFraction + random.nextDouble() * (maxKnownFraction - minKnownFraction)
+                effectiveMinKnown + random.nextDouble() * (effectiveMaxKnown - effectiveMinKnown)
             }
             knownSumAcc += wKnown
             val remaining = (1.0 - wKnown).coerceAtLeast(0.0)
